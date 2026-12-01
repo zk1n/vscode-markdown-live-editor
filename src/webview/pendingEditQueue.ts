@@ -31,9 +31,8 @@ export class PendingEditQueue {
 
   public queue(targetText: string): void {
     if (this.inFlightText === targetText) {
-      if (this.pendingText === targetText) {
-        this.pendingText = undefined;
-      }
+      // The latest local text is already in flight; any other pending target is superseded.
+      this.pendingText = undefined;
       return;
     }
     if (this.inFlightText === undefined && targetText === this.authoritativeText) {

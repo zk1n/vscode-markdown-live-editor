@@ -1163,6 +1163,7 @@ class MarkdownWebviewController {
         ...this.focusTraceDetails(),
       });
       this.sendNextBarrier();
+      this.persistState();
       return;
     }
 
@@ -1926,7 +1927,9 @@ class MarkdownWebviewController {
       localText: this.view.state.doc.toString(),
       selectionAnchor: selection.anchor,
       selectionHead: selection.head,
-      recoveryActive: this.recoveryActive,
+      recoveryActive:
+        this.recoveryActive ||
+        (!this.controllerReady && this.restoredState?.recoveryActive === true),
       // A buffered reversion can equal authority while a different target awaits its ACK.
       hasUnconfirmedEdits:
         this.pendingEdits.hasInFlight ||
@@ -2047,7 +2050,11 @@ function readPersistedWebviewState(
     selectionAnchor: value["selectionAnchor"],
     selectionHead: value["selectionHead"],
     recoveryActive: value["recoveryActive"],
-    hasUnconfirmedEdits: value["hasUnconfirmedEdits"] === true,
+    // Older state did not record pending intent. Preserve its original conservative guard.
+    hasUnconfirmedEdits:
+      typeof value["hasUnconfirmedEdits"] === "boolean"
+        ? value["hasUnconfirmedEdits"]
+        : value["localText"] !== bootstrap.text,
   };
 }
 
