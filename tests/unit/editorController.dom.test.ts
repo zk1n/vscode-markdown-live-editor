@@ -1321,16 +1321,35 @@ describe("MarkdownWebviewController recovery", () => {
     ]);
   });
 
-  it("preserves restored unconfirmed local text and selection when host authority differs", async () => {
+  it.each([
+    {
+      label: "adopts a newer host snapshot when all restored changes were confirmed",
+      restoredAuthority: "protected local",
+      wasInRecovery: false,
+      expectsRecovery: false,
+    },
+    {
+      label: "preserves unsent text and selection when the host authority differs",
+      restoredAuthority: "old authority",
+      wasInRecovery: false,
+      expectsRecovery: true,
+    },
+    {
+      label: "preserves text and selection when recovery was already active",
+      restoredAuthority: "protected local",
+      wasInRecovery: true,
+      expectsRecovery: true,
+    },
+  ])("$label", async ({ restoredAuthority, wasInRecovery, expectsRecovery }) => {
     const persisted = {
       protocolVersion: PROTOCOL_VERSION,
       documentUri: "file:///composition.md",
       sessionId: "session-a",
-      authorityText: "old authority",
+      authorityText: restoredAuthority,
       localText: "protected local",
       selectionAnchor: 3,
       selectionHead: 9,
-      recoveryActive: false,
+      recoveryActive: wasInRecovery,
     };
     let savedState: unknown;
     vi.stubGlobal(
@@ -1364,17 +1383,32 @@ describe("MarkdownWebviewController recovery", () => {
     const content = document.querySelector<HTMLElement>(".cm-content");
     const view = content === null ? null : EditorView.findFromDOM(content);
 
-    expect(view?.state.doc.toString()).toBe("protected local");
-    expect(view?.state.selection.main).toMatchObject({ anchor: 3, head: 9 });
-    expect(document.getElementById("editor-status")?.hidden).toBe(false);
-    expect(document.getElementById("editor-status")?.textContent).toContain(
-      "local text remains visible",
-    );
+    expect(view?.state.doc.toString()).toBe(expectsRecovery ? "protected local" : "host authority");
+    expect(content?.getAttribute("contenteditable")).toBe(expectsRecovery ? "false" : "true");
+    const status = document.getElementById("editor-status");
+    expect(status?.hidden).toBe(!expectsRecovery);
+    if (expectsRecovery) {
+      expect(view?.state.selection.main).toMatchObject({ anchor: 3, head: 9 });
+      expect(status?.textContent).toContain("local text remains visible");
+      const showCopy = status?.querySelector<HTMLButtonElement>("button");
+      expect(showCopy?.textContent).toBe("Show local text to copy");
+      showCopy?.click();
+      const copySource = status?.querySelector("textarea");
+      expect(copySource?.value).toBe("protected local");
+      expect(copySource?.readOnly).toBe(true);
+      expect(copySource?.selectionStart).toBe(0);
+      expect(copySource?.selectionEnd).toBe("protected local".length);
+      expect(content?.getAttribute("contenteditable")).toBe("false");
+      expect(status?.textContent).toContain("does not change the original file or resume editing");
+      expect(view?.state.doc.toString()).toBe("protected local");
+    } else {
+      expect(status?.querySelector("button")).toBeNull();
+    }
     expect(editMessages()).toHaveLength(0);
     expect(savedState).toMatchObject({
       authorityText: "host authority",
-      localText: "protected local",
-      recoveryActive: true,
+      localText: expectsRecovery ? "protected local" : "host authority",
+      recoveryActive: expectsRecovery,
     });
   });
 
