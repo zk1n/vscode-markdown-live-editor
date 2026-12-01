@@ -134,6 +134,7 @@ interface PersistedWebviewState {
   readonly selectionAnchor: number;
   readonly selectionHead: number;
   readonly recoveryActive: boolean;
+  readonly hasUnconfirmedEdits: boolean;
 }
 
 /**
@@ -1342,7 +1343,9 @@ class MarkdownWebviewController {
     // A recreated webview can retain a newer, already-confirmed baseline than its HTML bootstrap.
     const priorAuthority = this.restoredState?.authorityText ?? this.bootstrap.text;
     const hasUnconfirmedLocalText =
-      this.restoredState?.recoveryActive === true || localText !== priorAuthority;
+      this.restoredState?.recoveryActive === true ||
+      this.restoredState?.hasUnconfirmedEdits === true ||
+      localText !== priorAuthority;
     this.documentVersion = message.documentVersion;
     this.nextSequence = message.nextSequence;
     this.inFlightSequence = undefined;
@@ -1924,6 +1927,12 @@ class MarkdownWebviewController {
       selectionAnchor: selection.anchor,
       selectionHead: selection.head,
       recoveryActive: this.recoveryActive,
+      // A buffered reversion can equal authority while a different target awaits its ACK.
+      hasUnconfirmedEdits:
+        this.pendingEdits.hasInFlight ||
+        this.pendingEdits.hasPending ||
+        this.composition.isActive ||
+        (!this.controllerReady && this.restoredState?.hasUnconfirmedEdits === true),
     } satisfies PersistedWebviewState);
   }
 
@@ -2038,6 +2047,7 @@ function readPersistedWebviewState(
     selectionAnchor: value["selectionAnchor"],
     selectionHead: value["selectionHead"],
     recoveryActive: value["recoveryActive"],
+    hasUnconfirmedEdits: value["hasUnconfirmedEdits"] === true,
   };
 }
 

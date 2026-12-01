@@ -1412,6 +1412,90 @@ describe("MarkdownWebviewController recovery", () => {
     });
   });
 
+  it("protects a queued reversion across webview restart before the earlier edit is acknowledged", async () => {
+    const original = "A\noriginal";
+    const submitted = "B\noriginal";
+    let persisted: unknown;
+    document.documentElement.lang = "ja";
+    try {
+      vi.stubGlobal("acquireVsCodeApi", () => ({
+        getState: () => persisted,
+        postMessage: (message: PostedMessage): void => {
+          messages.push(message);
+        },
+        setState: (state: unknown): void => {
+          persisted = state;
+        },
+      }));
+      const bootstrapHtml = `
+        <main id="editor-root"></main>
+        <div id="editor-status" hidden></div>
+        <script id="markdown-live-editor-bootstrap" type="application/json">
+          ${JSON.stringify({
+            diagnosticMode: "off",
+            documentUri: "file:///composition.md",
+            documentVersion: 1,
+            sessionId: "session-a",
+            nextSequence: 1,
+            text: original,
+          })}
+        </script>
+      `;
+      document.body.innerHTML = bootstrapHtml;
+      await import("../../src/webview/editor.js");
+      activateLatestController(original);
+      const firstContent = document.querySelector<HTMLElement>(".cm-content");
+      const firstView = firstContent === null ? null : EditorView.findFromDOM(firstContent);
+      expect(firstView).not.toBeNull();
+      expect(persisted).toMatchObject({ hasUnconfirmedEdits: false });
+
+      firstView?.dispatch({
+        changes: { from: 0, to: 1, insert: "B" },
+        annotations: Transaction.userEvent.of("input.type"),
+      });
+      expect(editMessages()).toMatchObject([
+        { sequence: 1, changes: [{ expectedText: original, text: submitted }] },
+      ]);
+      firstView?.dispatch({
+        changes: { from: 0, to: 1, insert: "A" },
+        selection: { anchor: 1, head: 0 },
+        annotations: Transaction.userEvent.of("input.type"),
+      });
+      expect(editMessages()).toHaveLength(1);
+      expect(persisted).toMatchObject({
+        authorityText: original,
+        localText: original,
+        recoveryActive: false,
+        hasUnconfirmedEdits: true,
+      });
+      window.dispatchEvent(new Event("unload"));
+      vi.resetModules();
+      document.body.innerHTML = bootstrapHtml;
+
+      await import("../../src/webview/editor.js");
+      expect(persisted).toMatchObject({ hasUnconfirmedEdits: true });
+      activateLatestController(submitted, 2, 2);
+      const resumedContent = document.querySelector<HTMLElement>(".cm-content");
+      const resumed = resumedContent === null ? null : EditorView.findFromDOM(resumedContent);
+      expect(resumed?.state.doc.toString()).toBe(original);
+      expect(resumed?.state.selection.main).toMatchObject({ anchor: 1, head: 0 });
+      expect(resumedContent?.getAttribute("contenteditable")).toBe("false");
+      const status = document.getElementById("editor-status");
+      const copyButton = status?.querySelector("button");
+      expect(copyButton?.textContent).toBe("退避用テキストを表示");
+      copyButton?.click();
+      expect(status?.querySelector("textarea")?.value).toBe(original);
+      expect(editMessages()).toHaveLength(1);
+      expect(persisted).toMatchObject({
+        authorityText: submitted,
+        localText: original,
+        recoveryActive: true,
+      });
+    } finally {
+      document.documentElement.removeAttribute("lang");
+    }
+  });
+
   it("does not send a composition final edit after an external snapshot requires recovery", async () => {
     vi.stubGlobal("acquireVsCodeApi", (): { postMessage(message: PostedMessage): void } => ({
       postMessage(message: PostedMessage): void {
