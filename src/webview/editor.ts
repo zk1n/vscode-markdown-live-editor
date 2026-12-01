@@ -134,6 +134,7 @@ interface PersistedWebviewState {
   readonly selectionAnchor: number;
   readonly selectionHead: number;
   readonly recoveryActive: boolean;
+  readonly hasUnconfirmedEdits: boolean;
 }
 
 /**
@@ -1162,6 +1163,7 @@ class MarkdownWebviewController {
         ...this.focusTraceDetails(),
       });
       this.sendNextBarrier();
+      this.persistState();
       return;
     }
 
@@ -1339,11 +1341,12 @@ class MarkdownWebviewController {
     }
 
     const localText = this.view.state.doc.toString();
+    // A recreated webview can retain a newer, already-confirmed baseline than its HTML bootstrap.
+    const priorAuthority = this.restoredState?.authorityText ?? this.bootstrap.text;
     const hasUnconfirmedLocalText =
-      localText !== this.bootstrap.text ||
-      (this.restoredState !== undefined &&
-        (this.restoredState.recoveryActive ||
-          this.restoredState.localText !== this.restoredState.authorityText));
+      this.restoredState?.recoveryActive === true ||
+      this.restoredState?.hasUnconfirmedEdits === true ||
+      localText !== priorAuthority;
     this.documentVersion = message.documentVersion;
     this.nextSequence = message.nextSequence;
     this.inFlightSequence = undefined;
@@ -1709,6 +1712,7 @@ class MarkdownWebviewController {
     this.showStatus(
       `Editing paused to protect unsynchronized text: ${note} [incident ${String(recoveryIncidentId)}]`,
     );
+    this.addRecoveryCopyOption();
     this.persistState();
     this.reportEditorState();
   }
@@ -1788,6 +1792,30 @@ class MarkdownWebviewController {
     this.enterRecovery(
       "Save barrier lost its completion path; editing is disabled to prevent silent input loss.",
     );
+  }
+
+  private addRecoveryCopyOption(): void {
+    const japanese = document.documentElement.lang.toLowerCase().startsWith("ja");
+    const showText = document.createElement("button");
+    showText.type = "button";
+    showText.className = "editor-recovery-copy";
+    showText.textContent = japanese ? "退避用テキストを表示" : "Show local text to copy";
+    showText.addEventListener("click", () => {
+      const help = document.createElement("p");
+      help.textContent = japanese
+        ? "選択した本文をコピーし、別のファイルに保存できます。この操作では元のファイルは変わらず、編集は再開しません。"
+        : "Copy the selected text and save it in a separate file. This does not change the original file or resume editing.";
+      const copySource = document.createElement("textarea");
+      copySource.className = "editor-recovery-text";
+      copySource.setAttribute("aria-label", japanese ? "退避用の本文" : "Local text for recovery");
+      copySource.readOnly = true;
+      copySource.rows = 5;
+      copySource.value = this.view.state.doc.toString();
+      showText.replaceWith(help, copySource);
+      copySource.focus();
+      copySource.select();
+    });
+    this.statusElement.append(showText);
   }
 
   private showStatus(note: string): void {
@@ -1899,7 +1927,15 @@ class MarkdownWebviewController {
       localText: this.view.state.doc.toString(),
       selectionAnchor: selection.anchor,
       selectionHead: selection.head,
-      recoveryActive: this.recoveryActive,
+      recoveryActive:
+        this.recoveryActive ||
+        (!this.controllerReady && this.restoredState?.recoveryActive === true),
+      // A buffered reversion can equal authority while a different target awaits its ACK.
+      hasUnconfirmedEdits:
+        this.pendingEdits.hasInFlight ||
+        this.pendingEdits.hasPending ||
+        this.composition.isActive ||
+        (!this.controllerReady && this.restoredState?.hasUnconfirmedEdits === true),
     } satisfies PersistedWebviewState);
   }
 
@@ -2014,6 +2050,11 @@ function readPersistedWebviewState(
     selectionAnchor: value["selectionAnchor"],
     selectionHead: value["selectionHead"],
     recoveryActive: value["recoveryActive"],
+    // Older state did not record pending intent. Preserve its original conservative guard.
+    hasUnconfirmedEdits:
+      typeof value["hasUnconfirmedEdits"] === "boolean"
+        ? value["hasUnconfirmedEdits"]
+        : value["localText"] !== bootstrap.text,
   };
 }
 

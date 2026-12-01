@@ -720,6 +720,9 @@ function createWebviewHtml(
     .markdown-rich-notice { position: fixed; bottom: 12px; left: 12px; max-width: min(600px, 85vw); padding: 8px 12px; z-index: 30; font: 12px var(--vscode-font-family); color: var(--vscode-notifications-foreground); background: var(--vscode-notifications-background); border: 1px solid var(--vscode-notifications-border); cursor: pointer; }
      #editor-status { position: fixed; right: 0.75rem; bottom: 0.5rem; max-width: min(34rem, 90vw); color: var(--vscode-editorWarning-foreground); background: var(--vscode-editorWarning-background); padding: 0.35rem 0.5rem; border-radius: 3px; font: 12px var(--vscode-font-family); }
      #editor-status[hidden] { display: none; }
+.editor-recovery-copy { display: block; margin-top: 0.4rem; cursor: pointer; color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: 1px solid var(--vscode-button-border, transparent); padding: 0.2rem 0.45rem; font: inherit; }
+.editor-recovery-copy:hover { background: var(--vscode-button-hoverBackground); }
+.editor-recovery-text { display: block; box-sizing: border-box; width: 100%; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); font: inherit; resize: vertical; }
      #editor-diagnostics { position: fixed; left: 0.75rem; bottom: 0.5rem; width: min(64rem, calc(100vw - 1.5rem)); max-height: 35vh; overflow: auto; margin: 0; padding: 0.5rem; color: var(--vscode-editor-foreground); background: var(--vscode-editor-background); border: 1px solid var(--vscode-editorWidget-border); font: 11px var(--vscode-editor-font-family); white-space: pre-wrap; user-select: text; }
   </style>
 </head>
