@@ -140,6 +140,56 @@ async function run(): Promise<void> {
   const view = content && EditorView.findFromDOM(content);
   check(view, "editor missing");
   await wait(() => view.contentDOM.contentEditable === "true", "controller not ready");
+  const gutter = Array.from(view.dom.querySelectorAll(".cm-lineNumbers .cm-gutterElement")).find(
+    (element) => element.textContent === "3" && element.getBoundingClientRect().height > 0,
+  );
+  const minimap = view.dom.querySelector(".cm-minimap");
+  check(gutter instanceof HTMLElement && minimap instanceof HTMLElement, "editor chrome missing");
+  check(getComputedStyle(gutter).cursor === "default", "line numbers use a link cursor");
+  const scroller = view.scrollDOM;
+  const priorOverflow = scroller.style.overflow;
+  const scrollbarStyle = document.createElement("style");
+  scrollbarStyle.textContent = ".cm-scroller::-webkit-scrollbar { width: 12px; height: 12px; }";
+  document.head.append(scrollbarStyle);
+  scroller.style.overflow = "scroll"; // Test both scrollbars even for a short document.
+  try {
+    await wait(() => {
+      const bounds = scroller.getBoundingClientRect();
+      const map = minimap.getBoundingClientRect();
+      return (
+        scroller.offsetWidth > scroller.clientWidth &&
+        scroller.offsetHeight > scroller.clientHeight &&
+        Math.abs(bounds.right - view.dom.getBoundingClientRect().right) < 1 &&
+        Math.abs(bounds.left + scroller.clientLeft + scroller.clientWidth - map.right) < 1 &&
+        Math.abs(bounds.top + scroller.clientTop - map.top) < 1 &&
+        Math.abs(bounds.top + scroller.clientTop + scroller.clientHeight - map.bottom) < 1 &&
+        map.width >= 36 &&
+        minimap.contains(document.elementFromPoint(map.left + 3, map.top + 3)) &&
+        view.contentDOM.getBoundingClientRect().right <= map.left + 1
+      );
+    }, "expected text, minimap, then native scrollbar at the outer edge");
+  } finally {
+    scroller.style.overflow = priorOverflow;
+    scrollbarStyle.remove();
+  }
+  const clickedLine = view.state.doc.line(3);
+  const gutterRect = gutter.getBoundingClientRect();
+  const gutterPointer = {
+    bubbles: true,
+    button: 0,
+    pointerId: 1,
+    clientX: gutterRect.left + gutterRect.width / 2,
+    clientY: gutterRect.top + gutterRect.height / 2,
+  };
+  gutter.dispatchEvent(new PointerEvent("pointerdown", gutterPointer));
+  gutter.dispatchEvent(new PointerEvent("pointerup", gutterPointer));
+  check(
+    view.state.selection.main.from === clickedLine.from &&
+      view.state.selection.main.to === clickedLine.to,
+    "line-number click stopped selecting the whole line",
+  );
+  view.dispatch({ selection: { anchor: 0 } });
+  stage("line-number-cursor-and-native-scrollbar-order");
   view.focus();
   const rows = view.contentDOM.querySelectorAll(".cm-table-row");
   const cell = rows[2]?.querySelector<HTMLElement>("[data-table-cell]");

@@ -182,6 +182,12 @@ export const minimap: Extension = [
           read: (view) => {
             const rect = this.dom.getBoundingClientRect();
             const scroller = view.scrollDOM;
+            const topInset = scroller.offsetTop + scroller.clientTop;
+            const rightInset = Math.max(
+              0,
+              view.dom.clientWidth -
+                (scroller.offsetLeft + scroller.clientLeft + scroller.clientWidth),
+            );
             const total = Math.max(1, scroller.scrollHeight, view.contentHeight);
             const padding = view.documentPadding.top;
             const positionY = (pos: number): number => {
@@ -219,7 +225,9 @@ export const minimap: Extension = [
               doc: view.state.doc,
               geometryDirty: this.geometryDirty || cachedLines === undefined,
               width: rect.width,
-              height: rect.height,
+              height: scroller.clientHeight,
+              topInset,
+              rightInset,
               total,
               top: scroller.scrollTop,
               visible: scroller.clientHeight,
@@ -242,6 +250,9 @@ export const minimap: Extension = [
           },
           write: (data) => {
             if (this.destroyed || data.width <= 0 || data.height <= 0) return;
+            this.dom.style.top = `${String(data.topInset)}px`;
+            this.dom.style.right = `${String(data.rightInset)}px`;
+            this.dom.style.height = `${String(data.height)}px`;
             this.dom.toggleAttribute(
               "data-slider-always",
               this.view.state.facet(editorPreferences).minimapSlider === "always",
@@ -349,19 +360,35 @@ export const minimap: Extension = [
         this.dom.remove();
       }
     },
+    {
+      // Horizontal reveal must not leave the caret underneath the minimap.
+      provide: (plugin) =>
+        EditorView.scrollMargins.of((view) => ({
+          right: view.plugin(plugin)?.dom.offsetWidth ?? 0,
+        })),
+    },
   ),
   EditorView.baseTheme({
-    "&.cm-has-minimap > .cm-scroller": { marginRight: "clamp(36px, 8vw, 72px)", minHeight: "0" },
+    // Keep the native scrollbar at the outside edge. Reserve the minimap's
+    // width inside the scrollport instead of shrinking the scrollport itself.
+    "&.cm-has-minimap": { "--live-editor-minimap-width": "clamp(36px, 8vw, 72px)" },
+    "&.cm-has-minimap > .cm-scroller > .cm-content": {
+      marginRight: "var(--live-editor-minimap-width)",
+    },
     ".cm-minimap": {
       position: "absolute",
       right: "0",
       top: "0",
-      bottom: "0",
-      width: "clamp(36px, 8vw, 72px)",
+      height: "100%",
+      zIndex: "1",
+      width: "var(--live-editor-minimap-width)",
       overflow: "hidden",
       touchAction: "none",
       userSelect: "none",
-      background: "var(--vscode-minimap-background, var(--vscode-editor-background))",
+      // A translucent theme minimap must not show unwrapped text through it.
+      backgroundColor: "var(--vscode-editor-background, Canvas)",
+      backgroundImage:
+        "linear-gradient(var(--vscode-minimap-background, transparent), var(--vscode-minimap-background, transparent))",
     },
     ".cm-minimap canvas": { width: "100%", height: "100%", display: "block" },
     ".cm-minimap-viewport": {
