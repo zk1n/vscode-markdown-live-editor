@@ -1,4 +1,5 @@
 import { verifyWorkspaceSearch } from "./workspaceSearch.js";
+import { verifyWorkspaceSearchShiftJis } from "./workspaceSearchShiftJis.js";
 import assert from "node:assert/strict";
 import { TextDecoder, TextEncoder } from "node:util";
 import * as prettier from "prettier";
@@ -49,6 +50,7 @@ export async function run(): Promise<void> {
   assert.ok(extension, `Extension '${EXTENSION_ID}' was not found.`);
   await extension.activate();
   await verifyWorkspaceSearch(workspaceFolder.uri, extension.extensionUri);
+  await verifyWorkspaceSearchShiftJis(workspaceFolder.uri, extension.extensionUri);
   await probeIndentationPicker();
 
   const commands = await vscode.commands.getCommands(true);
