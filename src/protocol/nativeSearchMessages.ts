@@ -1,5 +1,12 @@
 import { isRichIdentity, type RichIdentity } from "./richMessages.js";
 
+export interface WorkspaceReplacementAck extends RichIdentity {
+  readonly kind: "workspace-replace-lock-ack";
+  readonly token: string;
+  readonly version: number;
+  readonly accepted: boolean;
+}
+
 export interface NativeSearchRequest extends RichIdentity {
   readonly kind: "native-search";
   readonly mode: "find" | "replace";

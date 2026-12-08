@@ -26,6 +26,12 @@ import {
   MarkdownOutlineTreeItem,
   MarkdownOutlineTreeProvider,
 } from "./outline/MarkdownOutlineTreeProvider.js";
+import {
+  WORKSPACE_PREVIEW_COMMAND,
+  WORKSPACE_SEARCH_COMMAND,
+  WORKSPACE_SEARCH_VIEW,
+  WorkspaceSearchView,
+} from "./workspaceSearch/WorkspaceSearchView.js";
 import { VscodeDocumentPort } from "./sync/VscodeDocumentPort.js";
 import {
   MarkdownEditorStatusBarManager,
@@ -51,6 +57,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const warnedTrailingWhitespaceDocuments = new Set<string>();
   const editorSessions = new MarkdownEditorSessionRegistry();
   const nativeSearch = new NativeSearchBridge();
+  const workspaceSearch = new WorkspaceSearchView(context.extensionUri, nativeSearch);
   const outlineProvider = new MarkdownOutlineTreeProvider(editorSessions);
   const editorProvider = new MarkdownEditorProvider(coordinator, {
     diagnosticMode,
@@ -198,6 +205,14 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     nativeSearch,
+    workspaceSearch,
+    vscode.window.registerWebviewViewProvider(WORKSPACE_SEARCH_VIEW, workspaceSearch, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
+    vscode.commands.registerCommand(WORKSPACE_SEARCH_COMMAND, () => workspaceSearch.focus()),
+    vscode.commands.registerCommand(WORKSPACE_PREVIEW_COMMAND, () =>
+      workspaceSearch.focus("preview"),
+    ),
     vscode.commands.registerCommand("vscodeMarkdownLiveEditor.returnToLive", () => {
       const active = editorSessions.activeStatusSession;
       if (active !== undefined)

@@ -22,6 +22,7 @@ export interface EditorStateMessage extends EditorIdentity {
   readonly composing: boolean;
   readonly recoveryActive: boolean;
   readonly barrierActive: boolean;
+  readonly pendingSourceEdits?: boolean;
   readonly insertSpaces: boolean;
   readonly tabSize: number;
   readonly indentSize?: number;
@@ -117,6 +118,9 @@ export function decodeEditorStateMessage(value: unknown): ProtocolDecodeResult<E
   const column = readPositiveInteger(value["column"], "column");
   const tabSize = readPositiveInteger(value["tabSize"], "tabSize");
   const indentSize = value["indentSize"];
+  const pendingSourceEdits = value["pendingSourceEdits"];
+  if (pendingSourceEdits !== undefined && typeof pendingSourceEdits !== "boolean")
+    return { ok: false, error: "pendingSourceEdits is invalid." };
   if (indentSize !== undefined && !isIndentSize(indentSize))
     return { ok: false, error: "indentSize is invalid." };
   if (!reportSequence.ok) return reportSequence;
@@ -151,6 +155,7 @@ export function decodeEditorStateMessage(value: unknown): ProtocolDecodeResult<E
       composing: flags.value.composing,
       recoveryActive: flags.value.recoveryActive,
       barrierActive: flags.value.barrierActive,
+      ...(pendingSourceEdits === undefined ? {} : { pendingSourceEdits }),
       insertSpaces: flags.value.insertSpaces,
       tabSize: tabSize.value,
       ...(indentSize === undefined ? {} : { indentSize }),
@@ -192,6 +197,9 @@ export function decodeHostPresentationMessage(
       const revision = readNonNegativeInteger(value["revision"], "revision");
       const tabSize = readPositiveInteger(value["tabSize"], "tabSize");
       const indentSize = value["indentSize"];
+      const pendingSourceEdits = value["pendingSourceEdits"];
+      if (pendingSourceEdits !== undefined && typeof pendingSourceEdits !== "boolean")
+        return { ok: false, error: "pendingSourceEdits is invalid." };
       const preferences = value["preferences"];
       if (preferences !== undefined && !isEditorPreferences(preferences))
         return { ok: false, error: "preferences are invalid." };

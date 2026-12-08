@@ -1,3 +1,4 @@
+import { revealSearchMatch } from "./livePreview/searchReveal.js";
 import { markdown } from "@codemirror/lang-markdown";
 import { indentUnit } from "@codemirror/language";
 import { cursorDocEnd, cursorDocStart, selectDocEnd, selectDocStart } from "@codemirror/commands";
@@ -77,7 +78,10 @@ import {
 } from "./livePreview/imageEditing.js";
 import { createFloatingSearch } from "./search/floatingSearch.js";
 import { linkPreview } from "./livePreview/linkPreview.js";
-import type { NativeSearchRequest } from "../protocol/nativeSearchMessages.js";
+import type {
+  NativeSearchRequest,
+  WorkspaceReplacementAck,
+} from "../protocol/nativeSearchMessages.js";
 import { decodeSaveAsImage, type SaveAsImageRequest } from "../protocol/saveAsImageMessages.js";
 import { isRichIdentity } from "../protocol/richMessages.js";
 import { RichClient } from "./richClient.js";
@@ -106,6 +110,7 @@ interface VsCodeApi {
       | WebviewPresentationMessage
       | RichRequest
       | NativeSearchRequest
+      | WorkspaceReplacementAck
       | SaveAsImageRequest,
   ): void;
   getState?(): unknown;
@@ -162,6 +167,9 @@ import { minimap } from "./minimap.js";
 
 class MarkdownWebviewController {
   private readonly editable = new Compartment();
+  private workspaceReplaceToken: string | undefined;
+  private workspaceUnlockVersion: number | undefined;
+  private workspaceReplaceTimeout: ReturnType<typeof setTimeout> | undefined;
   private readonly tabSizeConfiguration = new Compartment();
   private readonly minimapConfiguration = new Compartment();
   private readonly preferencesConfiguration = new Compartment();
@@ -447,6 +455,35 @@ class MarkdownWebviewController {
     this.persistState();
   }
 
+  private finishWorkspaceUnlock(): void {
+    if (
+      this.workspaceReplaceToken !== undefined &&
+      this.workspaceUnlockVersion !== undefined &&
+      this.documentVersion >= this.workspaceUnlockVersion
+    )
+      this.releaseWorkspaceReplacement(this.workspaceReplaceToken);
+  }
+
+  private releaseWorkspaceReplacement(token: string): void {
+    if (token !== this.workspaceReplaceToken) return;
+    this.workspaceReplaceToken = undefined;
+    this.workspaceUnlockVersion = undefined;
+    clearTimeout(this.workspaceReplaceTimeout);
+    this.workspaceReplaceTimeout = undefined;
+    if (this.disposed) return;
+    this.view.dispatch({
+      effects: this.editable.reconfigure(
+        EditorView.editable.of(
+          !this.recoveryActive &&
+            !this.nativeSearchPending &&
+            this.controllerReady &&
+            this.bootstrap.canEdit !== false,
+        ),
+      ),
+    });
+    this.sendNextBarrier();
+  }
+
   private runDocumentNavigation(
     view: EditorView,
     command: (target: { state: EditorState; dispatch: EditorView["dispatch"] }) => boolean,
@@ -459,6 +496,94 @@ class MarkdownWebviewController {
     if (this.disposed) {
       return;
     }
+    if (isRichIdentity(value) && this.matchesController(value)) {
+      if (
+        value["kind"] === "workspace-replace-lock" &&
+        typeof value["token"] === "string" &&
+        value["token"].length === 36 &&
+        typeof value["version"] === "number" &&
+        Number.isSafeInteger(value["version"])
+      ) {
+        const accepted =
+          value["version"] === this.documentVersion &&
+          !this.view.hasFocus &&
+          this.isTabEditable() &&
+          !this.view.compositionStarted &&
+          this.inFlightSequence === undefined &&
+          !this.pendingEdits.hasPending &&
+          !this.pendingEdits.hasInFlight &&
+          this.synchronizedActions.length === 0 &&
+          !this.richClient.hasPendingWrite;
+        if (accepted) {
+          const token = value["token"];
+          this.workspaceReplaceToken = token;
+          this.workspaceReplaceTimeout = setTimeout(() => {
+            if (this.workspaceReplaceToken === token && !this.disposed)
+              this.showRichNotice(
+                "置換処理の完了を待っています。戻らない場合はタブを開き直してください。",
+              );
+          }, 8_000);
+          this.view.dispatch({ effects: this.editable.reconfigure(EditorView.editable.of(false)) });
+        }
+        this.vscode.postMessage({
+          kind: "workspace-replace-lock-ack",
+          protocolVersion: PROTOCOL_VERSION,
+          documentUri: this.bootstrap.documentUri,
+          sessionId: this.bootstrap.sessionId,
+          controllerId: this.controllerId,
+          token: value["token"],
+          version: value["version"],
+          accepted,
+        });
+        return;
+      }
+      if (
+        value["kind"] === "workspace-replace-unlock" &&
+        typeof value["token"] === "string" &&
+        value["token"] === this.workspaceReplaceToken &&
+        typeof value["version"] === "number" &&
+        Number.isSafeInteger(value["version"])
+      ) {
+        this.workspaceUnlockVersion = value["version"];
+        this.finishWorkspaceUnlock();
+        return;
+      }
+      if (value["kind"] === "workspace-search-reveal-sync") {
+        this.reportEditorState();
+        return;
+      }
+      if (value["kind"] === "workspace-search-reveal") {
+        const { anchor, head, documentVersion } = value;
+        if (
+          documentVersion === this.documentVersion &&
+          this.isSourceReady() &&
+          !this.composition.isActive &&
+          !this.view.composing &&
+          !this.view.compositionStarted &&
+          !this.pendingEdits.hasPending &&
+          !this.pendingEdits.hasInFlight &&
+          typeof anchor === "number" &&
+          typeof head === "number" &&
+          Number.isSafeInteger(anchor) &&
+          Number.isSafeInteger(head) &&
+          0 <= anchor &&
+          anchor <= head &&
+          head <= this.view.state.doc.length
+        ) {
+          this.view.dispatch({
+            selection: { anchor, head },
+            effects: revealSearchMatch.of({ from: anchor, to: head }),
+            scrollIntoView: true,
+          });
+          this.view.focus();
+        } else {
+          this.showRichNotice(
+            "文書の編集中は検索結果に移動できません。入力を確定してから再検索してください。",
+          );
+        }
+        return;
+      }
+    }
     if (
       isRichIdentity(value) &&
       this.matchesController(value) &&
@@ -470,7 +595,10 @@ class MarkdownWebviewController {
       this.view.dispatch({
         effects: this.editable.reconfigure(
           EditorView.editable.of(
-            !this.recoveryActive && this.controllerReady && this.bootstrap.canEdit !== false,
+            !this.recoveryActive &&
+              this.workspaceReplaceToken === undefined &&
+              this.controllerReady &&
+              this.bootstrap.canEdit !== false,
           ),
         ),
       });
@@ -585,6 +713,7 @@ class MarkdownWebviewController {
     }
 
     this.handleHostMessage(decoded.value);
+    this.finishWorkspaceUnlock();
   }
 
   public dispose(): void {
@@ -592,6 +721,9 @@ class MarkdownWebviewController {
       return;
     }
     this.disposed = true;
+    clearTimeout(this.workspaceReplaceTimeout);
+    this.workspaceReplaceTimeout = undefined;
+    this.workspaceReplaceToken = undefined;
     this.richClient.dispose();
     this.richNotice.dispose();
     for (const action of this.synchronizedActions.splice(0)) action.resolve(false);
@@ -737,6 +869,7 @@ class MarkdownWebviewController {
   private isSourceReady(): boolean {
     return (
       !this.nativeSearchPending &&
+      this.workspaceReplaceToken === undefined &&
       this.controllerReady &&
       !this.disposed &&
       !this.recoveryActive &&
@@ -878,6 +1011,7 @@ class MarkdownWebviewController {
       composing: this.composition.isActive || this.view.composing,
       recoveryActive: this.recoveryActive,
       barrierActive: this.barriers.isFrozen,
+      pendingSourceEdits: this.pendingEdits.hasPending || this.pendingEdits.hasInFlight,
       insertSpaces: this.insertSpaces,
       tabSize: this.tabSize,
       indentSize: this.indentSize,
@@ -1047,7 +1181,7 @@ class MarkdownWebviewController {
     )
       return [];
     if (
-      this.nativeSearchPending &&
+      (this.nativeSearchPending || this.workspaceReplaceToken !== undefined) &&
       transaction.docChanged &&
       transaction.annotation(remoteUpdate) !== true
     )
@@ -1297,7 +1431,9 @@ class MarkdownWebviewController {
           this.recoveryActive = false;
           this.view.dispatch({
             effects: this.editable.reconfigure(
-              EditorView.editable.of(this.bootstrap.canEdit !== false),
+              EditorView.editable.of(
+                this.workspaceReplaceToken === undefined && this.bootstrap.canEdit !== false,
+              ),
             ),
           });
           this.showStatus(`Resynchronized after ${message.reason}: ${message.note}`);
@@ -1369,7 +1505,11 @@ class MarkdownWebviewController {
     this.applyAuthoritativeSnapshot(message);
     this.recoveryActive = false;
     this.view.dispatch({
-      effects: this.editable.reconfigure(EditorView.editable.of(this.bootstrap.canEdit !== false)),
+      effects: this.editable.reconfigure(
+        EditorView.editable.of(
+          this.workspaceReplaceToken === undefined && this.bootstrap.canEdit !== false,
+        ),
+      ),
     });
     this.statusElement.hidden = true;
     this.diagnostics.record("sync.controller.ready", {
@@ -1718,6 +1858,7 @@ class MarkdownWebviewController {
   }
 
   private sendNextBarrier(): void {
+    if (this.workspaceReplaceToken !== undefined) return;
     const request = this.barriers.nextRequest;
     if (request === undefined) {
       if (this.barriers.completeIfIdle()) {
@@ -1781,6 +1922,7 @@ class MarkdownWebviewController {
   }
 
   private assertBarrierLiveness(): void {
+    if (this.workspaceReplaceToken !== undefined) return;
     if (
       this.barriers.hasDeterministicProgress(
         this.composition.isActive,

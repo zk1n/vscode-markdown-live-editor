@@ -39,5 +39,8 @@
   "command.table-align-center": "Markdown Live Editor: 列を中央揃え",
   "command.table-align-right": "Markdown Live Editor: 列を右揃え",
   "command.table-source": "Markdown Live Editor: 表のsource表示切替",
-  "command.image-source": "Markdown Live Editor: 画像のMarkdownを編集"
+  "command.image-source": "Markdown Live Editor: 画像のMarkdownを編集",
+  "workspaceSearch.title": "ワークスペース検索",
+  "workspaceSearch.command": "Markdown Live Editor: ワークスペースを検索",
+  "workspaceSearch.previewCommand": "Markdown Live Editor: ワークスペースの置換プレビュー"
 }

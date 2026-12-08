@@ -9,6 +9,7 @@ export class RichClient {
     {
       finish: (response: RichResponse | undefined) => void;
       send: () => void;
+      write: boolean;
     }
   >();
   public constructor(
@@ -20,6 +21,9 @@ export class RichClient {
     ) => void,
     private ready = true,
   ) {}
+  public get hasPendingWrite(): boolean {
+    return [...this.pending.values()].some((request) => request.write);
+  }
   /** Construction may render images before the host has activated this controller. */
   public activate(): void {
     if (this.disposed || this.ready) return;
@@ -54,7 +58,11 @@ export class RichClient {
           finish(undefined);
         }
       };
-      this.pending.set(requestId, { finish, send });
+      this.pending.set(requestId, {
+        finish,
+        send,
+        write: operation === "image-import" || operation === "image-pick",
+      });
       signal?.addEventListener("abort", abort, { once: true });
       // Never resend side effects; a picker may legitimately remain open.
       if (operation === "image-resolve" || operation === "link-preview")
