@@ -1,3 +1,4 @@
+import { revealSearchMatch } from "./livePreview/searchReveal.js";
 import { markdown } from "@codemirror/lang-markdown";
 import { indentUnit } from "@codemirror/language";
 import { cursorDocEnd, cursorDocStart, selectDocEnd, selectDocStart } from "@codemirror/commands";
@@ -458,6 +459,38 @@ class MarkdownWebviewController {
   public receive(value: unknown): void {
     if (this.disposed) {
       return;
+    }
+    if (isRichIdentity(value) && this.matchesController(value)) {
+      if (value["kind"] === "workspace-search-reveal-sync") {
+        this.reportEditorState();
+        return;
+      }
+      if (value["kind"] === "workspace-search-reveal") {
+        const { anchor, head, documentVersion } = value;
+        if (
+          documentVersion === this.documentVersion &&
+          this.isSourceReady() &&
+          !this.composition.isActive &&
+          !this.view.composing &&
+          !this.pendingEdits.hasPending &&
+          !this.pendingEdits.hasInFlight &&
+          typeof anchor === "number" &&
+          typeof head === "number" &&
+          Number.isSafeInteger(anchor) &&
+          Number.isSafeInteger(head) &&
+          0 <= anchor &&
+          anchor <= head &&
+          head <= this.view.state.doc.length
+        ) {
+          this.view.dispatch({
+            selection: { anchor, head },
+            effects: revealSearchMatch.of({ from: anchor, to: head }),
+            scrollIntoView: true,
+          });
+          this.view.focus();
+        }
+        return;
+      }
     }
     if (
       isRichIdentity(value) &&

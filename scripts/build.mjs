@@ -1,6 +1,7 @@
 import * as esbuild from "esbuild";
 
 import { searchWorkerDefine } from "./search-worker-build.mjs";
+import "./workspace-search-assets.mjs";
 
 const watch = process.argv.includes("--watch");
 
@@ -26,6 +27,27 @@ const webviewContext = await esbuild.context({
   target: "es2022",
   sourcemap: true,
   logLevel: "info",
+});
+
+const workspaceWorker = await esbuild.context({
+  entryPoints: ["src/extension/workspaceSearch/matchWorker.ts"],
+  bundle: true,
+  outfile: "dist/workspace-match.cjs",
+  format: "cjs",
+  platform: "node",
+  target: "node22",
+});
+const workspaceView = await esbuild.context({
+  entryPoints: { "workspace-search": "src/webview/workspaceSearch.ts" },
+  bundle: true,
+  outdir: "dist",
+  platform: "browser",
+  target: "es2022",
+});
+const workspaceStyle = await esbuild.context({
+  entryPoints: { "workspace-search": "src/webview/workspaceSearch.css" },
+  bundle: true,
+  outdir: "dist",
 });
 
 const interactionProbeContext = await esbuild.context({
@@ -71,6 +93,9 @@ if (watch) {
   await Promise.all([
     extensionContext.watch(),
     webviewContext.watch(),
+    workspaceWorker.watch(),
+    workspaceView.watch(),
+    workspaceStyle.watch(),
     interactionProbeContext.watch(),
     u4LinkProbeContext.watch(),
     extensionHostTestContext.watch(),
@@ -80,6 +105,9 @@ if (watch) {
   await Promise.all([
     extensionContext.rebuild(),
     webviewContext.rebuild(),
+    workspaceWorker.rebuild(),
+    workspaceView.rebuild(),
+    workspaceStyle.rebuild(),
     interactionProbeContext.rebuild(),
     u4LinkProbeContext.rebuild(),
     extensionHostTestContext.rebuild(),
@@ -87,6 +115,9 @@ if (watch) {
   await Promise.all([
     extensionContext.dispose(),
     webviewContext.dispose(),
+    workspaceWorker.dispose(),
+    workspaceView.dispose(),
+    workspaceStyle.dispose(),
     interactionProbeContext.dispose(),
     u4LinkProbeContext.dispose(),
     extensionHostTestContext.dispose(),

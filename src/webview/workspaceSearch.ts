@@ -1,0 +1,184 @@
+import type { WorkspaceSearchHit } from "../core/search/searchPlan.js";
+
+declare function acquireVsCodeApi(): { postMessage(value: object): void };
+
+const api = acquireVsCodeApi();
+
+function required<T extends HTMLElement>(selector: string, T: new () => T): T {
+  const element = document.querySelector(selector);
+  if (!(element instanceof T)) throw new Error("Missing workspace search control: " + selector);
+  return element;
+}
+const query = required("#query", HTMLTextAreaElement);
+const status = required("#status", HTMLParagraphElement);
+const results = required("#results", HTMLDivElement);
+const more = required("#more", HTMLButtonElement);
+const ignore = required("#ignore", HTMLInputElement);
+const include = required("#include", HTMLInputElement);
+const exclude = required("#exclude", HTMLInputElement);
+const openOnly = required("#openOnly", HTMLInputElement);
+const toggles = [...document.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
+
+interface FileMessage {
+  readonly kind: "file";
+  readonly id: number;
+  readonly index: number;
+  readonly label: string;
+  readonly hits: readonly WorkspaceSearchHit[];
+}
+
+type HostMessage =
+  | FileMessage
+  | { readonly kind: "focus" }
+  | { readonly kind: "done"; readonly id: number; readonly summary: string }
+  | { readonly kind: "error"; readonly id: number; readonly message: string };
+
+interface FileState {
+  readonly file: FileMessage;
+  element?: HTMLDetailsElement;
+  next: number;
+}
+
+const files: FileState[] = [];
+const PAGE = 150;
+let requestId = 0;
+let rendered = 0;
+let maxVisible = PAGE;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let composing = false;
+let currentFile = 0;
+
+function appendMore(): void {
+  while (currentFile < files.length && rendered < maxVisible) {
+    const state = files[currentFile];
+    if (state === undefined) break;
+    const { file } = state;
+    if (state.element === undefined) {
+      state.element = document.createElement("details");
+      state.element.open = true;
+      const summary = document.createElement("summary");
+      summary.textContent = file.label + " (" + String(file.hits.length) + ")";
+      summary.title = file.label;
+      state.element.append(summary);
+      results.append(state.element);
+    }
+    const fragment = document.createDocumentFragment();
+    while (state.next < file.hits.length && rendered < maxVisible) {
+      const ordinal = state.next++;
+      const hit = file.hits[ordinal];
+      if (hit === undefined) break;
+      rendered++;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "match";
+      button.title = hit.preview;
+      const line = document.createElement("span");
+      line.className = "line";
+      line.textContent = String(hit.startLine + 1);
+      const preview = document.createElement("span");
+      const begin = Math.max(0, hit.startColumn - hit.previewColumn);
+      const end =
+        hit.endLine === hit.startLine ? hit.endColumn - hit.previewColumn : hit.preview.length;
+      const mark = document.createElement("mark");
+      mark.textContent = hit.preview.slice(begin, end);
+      preview.append(hit.preview.slice(0, begin), mark, hit.preview.slice(end));
+      button.append(line, preview);
+      button.addEventListener("click", () => {
+        api.postMessage({ kind: "open", id: file.id, file: file.index, hit: ordinal });
+      });
+      fragment.append(button);
+    }
+    state.element.append(fragment);
+    if (state.next === file.hits.length) currentFile++;
+  }
+  more.hidden = currentFile >= files.length;
+}
+
+function run(): void {
+  if (!query.value || composing) return;
+  status.textContent = status.dataset["searching"] ?? "";
+  const pressed = (id: string): boolean =>
+    toggles.find((button) => button.id === id)?.getAttribute("aria-pressed") === "true";
+  api.postMessage({
+    kind: "query",
+    id: requestId,
+    search: query.value,
+    include: include.value,
+    exclude: exclude.value,
+    caseSensitive: pressed("case"),
+    wholeWord: pressed("word"),
+    regexp: pressed("regex"),
+    useIgnore: ignore.checked,
+    openOnly: openOnly.checked,
+  });
+}
+
+function reset(): void {
+  clearTimeout(timer);
+  api.postMessage({ kind: "cancel" });
+  requestId++;
+  files.length = 0;
+  currentFile = 0;
+  rendered = 0;
+  maxVisible = PAGE;
+  results.replaceChildren();
+  more.hidden = true;
+  status.textContent = "";
+}
+
+function schedule(): void {
+  reset();
+  if (query.value && !composing) timer = setTimeout(run, 220);
+}
+
+query.addEventListener("compositionstart", () => {
+  composing = true;
+  reset();
+});
+query.addEventListener("compositionend", () => {
+  composing = false;
+  schedule();
+});
+query.addEventListener("input", schedule);
+query.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing || composing) return;
+  event.preventDefault();
+  reset();
+  run();
+});
+for (const button of toggles)
+  button.addEventListener("click", () => {
+    button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true"));
+    schedule();
+  });
+include.addEventListener("input", schedule);
+exclude.addEventListener("input", schedule);
+ignore.addEventListener("change", schedule);
+openOnly.addEventListener("change", schedule);
+document.querySelector("#form")?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  reset();
+  run();
+});
+document.querySelector("#clear")?.addEventListener("click", () => {
+  query.value = "";
+  reset();
+  query.focus();
+});
+more.addEventListener("click", () => {
+  maxVisible += PAGE;
+  appendMore();
+});
+window.addEventListener("message", ({ data }: MessageEvent<HostMessage>) => {
+  if (data.kind === "focus") {
+    query.focus();
+    query.select();
+  } else if (data.id === requestId) {
+    if (data.kind === "file") {
+      files.push({ file: data, next: 0 });
+      appendMore();
+    } else if (data.kind === "done") status.textContent = data.summary;
+    else status.textContent = data.message;
+  }
+});
+api.postMessage({ kind: "ready" });

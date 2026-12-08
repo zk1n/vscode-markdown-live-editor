@@ -25,11 +25,14 @@ interface Session {
   readonly panel: vscode.WebviewPanel;
   readonly sessionId: string;
   controllerId: string | undefined;
-  pendingSelection: vscode.Selection | undefined;
+  pendingSelection:
+    | { readonly version: number; readonly selection: vscode.Selection; readonly workspace?: true }
+    | undefined;
   busy: boolean;
 }
 export class NativeSearchBridge implements vscode.Disposable {
   private readonly sessions = new Set<Session>();
+  private readonly opening = new Map<string, NonNullable<Session["pendingSelection"]>>();
   public register(
     document: vscode.TextDocument,
     panel: vscode.WebviewPanel,
@@ -45,7 +48,7 @@ export class NativeSearchBridge implements vscode.Disposable {
       panel,
       sessionId,
       controllerId: undefined,
-      pendingSelection: undefined,
+      pendingSelection: this.opening.get(document.uri.toString()),
       busy: false,
     };
     this.sessions.add(session);
@@ -64,10 +67,12 @@ export class NativeSearchBridge implements vscode.Disposable {
           session.controllerId === undefined
         )
           return;
-        const selection = session.pendingSelection;
+        const pending = session.pendingSelection;
         session.pendingSelection = undefined;
+        if (pending.version !== document.version) return;
+        const selection = pending.selection;
         void panel.webview.postMessage({
-          kind: "native-search-return",
+          kind: pending.workspace === true ? "workspace-search-reveal" : "native-search-return",
           protocolVersion: PROTOCOL_VERSION,
           documentUri: document.uri.toString(),
           sessionId,
@@ -148,7 +153,7 @@ export class NativeSearchBridge implements vscode.Disposable {
           candidate.panel.viewColumn === editor.viewColumn,
       );
     if (session !== undefined) {
-      session.pendingSelection = editor.selection;
+      session.pendingSelection = { version: editor.document.version, selection: editor.selection };
       session.panel.reveal(editor.viewColumn, false);
     } else {
       await vscode.commands.executeCommand(
@@ -159,7 +164,44 @@ export class NativeSearchBridge implements vscode.Disposable {
       );
     }
   }
+  /** Navigate to a version-checked range via the existing guarded Live reveal path. */
+  public async revealWorkspaceMatch(
+    document: vscode.TextDocument,
+    selection: vscode.Selection,
+    version: number,
+  ): Promise<void> {
+    if (document.isClosed || document.version !== version) return;
+    const pending = { selection, version, workspace: true } as const;
+    const session = [...this.sessions].reverse().find((item) => item.document === document);
+    if (session !== undefined) {
+      session.pendingSelection = pending;
+      session.panel.reveal(session.panel.viewColumn, false);
+      // A tab that is already active might not emit a new view-state event.
+      if (session.controllerId !== undefined)
+        await session.panel.webview.postMessage({
+          kind: "workspace-search-reveal-sync",
+          protocolVersion: PROTOCOL_VERSION,
+          documentUri: document.uri.toString(),
+          sessionId: session.sessionId,
+          controllerId: session.controllerId,
+        });
+      return;
+    }
+    const key = document.uri.toString();
+    this.opening.set(key, pending);
+    try {
+      await vscode.commands.executeCommand(
+        "vscode.openWith",
+        document.uri,
+        "vscodeMarkdownLiveEditor.editor",
+      );
+    } finally {
+      if (this.opening.get(key) === pending) this.opening.delete(key);
+    }
+  }
+
   public dispose(): void {
     this.sessions.clear();
+    this.opening.clear();
   }
 }

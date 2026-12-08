@@ -35,7 +35,8 @@
     "onCommand:vscodeMarkdownLiveEditor.undo",
     "onCommand:vscodeMarkdownLiveEditor.redo",
     "onCustomEditor:vscodeMarkdownLiveEditor.editor",
-    "onView:vscodeMarkdownLiveEditor.markdownOutline"
+    "onView:vscodeMarkdownLiveEditor.markdownOutline",
+    "onView:vscodeMarkdownLiveEditor.workspaceSearch"
   ],
   "contributes": {
     "configurationDefaults": {
@@ -256,6 +257,10 @@
       {
         "command": "vscodeMarkdownLiveEditor.image-source",
         "title": "%command.image-source%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.findInWorkspace",
+        "title": "%workspaceSearch.command%"
       }
     ],
     "keybindings": [
@@ -286,6 +291,12 @@
         "command": "vscodeMarkdownLiveEditor.replace",
         "key": "ctrl+h",
         "mac": "cmd+alt+f",
+        "when": "activeCustomEditorId == vscodeMarkdownLiveEditor.editor && webviewFocus"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.findInWorkspace",
+        "key": "ctrl+shift+f",
+        "mac": "cmd+shift+f",
         "when": "activeCustomEditorId == vscodeMarkdownLiveEditor.editor && webviewFocus"
       }
     ],
@@ -366,6 +377,22 @@
           "name": "%view.markdownOutline.name%",
           "contextualTitle": "%view.markdownOutline.contextualTitle%"
         }
+      ],
+      "vscodeMarkdownLiveEditorWorkspace": [
+        {
+          "id": "vscodeMarkdownLiveEditor.workspaceSearch",
+          "type": "webview",
+          "name": "%workspaceSearch.title%"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "vscodeMarkdownLiveEditorWorkspace",
+          "title": "%workspaceSearch.title%",
+          "icon": "dist/workspace-search.svg"
+        }
       ]
     }
   },
@@ -405,6 +432,7 @@
     "@eslint/js": "9.39.5",
     "@types/node": "24.13.3",
     "@types/vscode": "1.120.0",
+    "@vscode/ripgrep": "1.18.0",
     "@vscode/test-electron": "3.1.0",
     "@vscode/vsce": "3.9.2",
     "esbuild": "0.28.2",
