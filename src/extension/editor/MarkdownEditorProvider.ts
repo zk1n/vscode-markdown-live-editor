@@ -715,7 +715,8 @@ function createWebviewHtml(
   <title>Markdown Live Editor</title>
   <style>
     html, body, #editor-root { height: 100%; margin: 0; }
-    body { color: var(--vscode-editor-foreground); background: var(--vscode-editor-background); }
+    /* VS Code adds webview body padding by default. Keep the scrollbar flush right. */
+    body { padding-right: 0; color: var(--vscode-editor-foreground); background: var(--vscode-editor-background); }
     #editor-root { min-height: 0; }
     .markdown-rich-notice { position: fixed; bottom: 12px; left: 12px; max-width: min(600px, 85vw); padding: 8px 12px; z-index: 30; font: 12px var(--vscode-font-family); color: var(--vscode-notifications-foreground); background: var(--vscode-notifications-background); border: 1px solid var(--vscode-notifications-border); cursor: pointer; }
      #editor-status { position: fixed; right: 0.75rem; bottom: 0.5rem; max-width: min(34rem, 90vw); color: var(--vscode-editorWarning-foreground); background: var(--vscode-editorWarning-background); padding: 0.35rem 0.5rem; border-radius: 3px; font: 12px var(--vscode-font-family); }

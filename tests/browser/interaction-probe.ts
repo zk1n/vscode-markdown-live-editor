@@ -147,6 +147,8 @@ async function run(): Promise<void> {
   check(gutter instanceof HTMLElement && minimap instanceof HTMLElement, "editor chrome missing");
   check(getComputedStyle(gutter).cursor === "default", "line numbers use a link cursor");
   const scroller = view.scrollDOM;
+  const rightGap = window.innerWidth - scroller.getBoundingClientRect().right;
+  check(Math.abs(rightGap) < 1, `vertical scrollbar is inset by ${String(rightGap)}px`);
   const priorOverflow = scroller.style.overflow;
   const scrollbarStyle = document.createElement("style");
   scrollbarStyle.textContent = ".cm-scroller::-webkit-scrollbar { width: 12px; height: 12px; }";
