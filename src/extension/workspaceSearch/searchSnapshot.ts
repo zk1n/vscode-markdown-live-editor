@@ -24,12 +24,17 @@ export async function physicalSearchSource(
   return info.isFile() ? { path: real, identity: physicalIdentity(real, info) } : undefined;
 }
 
-export function physicalSearchSourceNow(path: string): PhysicalSearchSource | undefined {
+export function physicalSearchSourceNow(
+  path: string,
+  strict = false,
+): PhysicalSearchSource | undefined {
   try {
     const real = realpathSync.native(path);
     const info = statSync(real, { bigint: true });
     return info.isFile() ? { path: real, identity: physicalIdentity(real, info) } : undefined;
-  } catch {
+  } catch (error) {
+    if (strict && !(error instanceof Error && "code" in error && error.code === "ENOENT"))
+      throw error;
     return undefined;
   }
 }

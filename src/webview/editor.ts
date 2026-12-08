@@ -713,6 +713,7 @@ class MarkdownWebviewController {
     }
 
     this.handleHostMessage(decoded.value);
+    this.finishWorkspaceUnlock();
   }
 
   public dispose(): void {
@@ -1414,7 +1415,6 @@ class MarkdownWebviewController {
       case "document-update":
         if (!this.controllerReady) return;
         this.handleDocumentUpdate(message);
-        this.finishWorkspaceUnlock();
         return;
       case "resync":
         if (!this.controllerReady) return;

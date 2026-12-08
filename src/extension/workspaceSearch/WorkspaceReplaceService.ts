@@ -253,8 +253,14 @@ export async function replaceWorkspaceMatches(
     const dirtyUrisByIdentity = new Map<string, Set<string>>();
     for (const source of vscode.workspace.textDocuments) {
       if (!source.isDirty || source.uri.scheme !== "file") continue;
-      const stamp = physicalSearchSourceNow(source.uri.fsPath);
-      if (stamp === undefined) continue; // A deleted path cannot alias an existing edit target.
+      let stamp;
+      try {
+        stamp = physicalSearchSourceNow(source.uri.fsPath, true);
+      } catch {
+        // A missing file is not an alias. A path we cannot verify might be.
+        return result("rejected");
+      }
+      if (stamp === undefined) continue;
       const uris = dirtyUrisByIdentity.get(stamp.identity) ?? new Set<string>();
       uris.add(source.uri.toString());
       dirtyUrisByIdentity.set(stamp.identity, uris);
