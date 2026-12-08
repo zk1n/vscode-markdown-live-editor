@@ -93,6 +93,7 @@ export const minimap: Extension = [
         this.dom.addEventListener("pointercancel", this.up);
         this.dom.addEventListener("lostpointercapture", this.up);
         this.dom.addEventListener("keydown", this.key);
+        this.dom.addEventListener("wheel", this.onWheel, { passive: false });
         view.scrollDOM.addEventListener("scroll", this.onScroll);
         this.observer = new MutationObserver(this.invalidateGeometry);
         for (const element of [document.documentElement, document.body])
@@ -135,6 +136,34 @@ export const minimap: Extension = [
                 Math.max(0, ((y - (this.dragOffset ?? 0)) / this.travel) * this.scrollRange),
               );
       }
+      private readonly onWheel = (event: WheelEvent): void => {
+        // The minimap is a sibling of the scroller, so wheel input must be
+        // forwarded explicitly. Leave zoom and pinch gestures to the host.
+        if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+        const scroller = this.view.scrollDOM;
+        const mode = event.deltaMode;
+        const horizontalOnly = event.shiftKey && event.deltaX === 0;
+        const x = horizontalOnly ? event.deltaY : event.deltaX;
+        const y = horizontalOnly ? 0 : event.deltaY;
+        const lineHeight = this.view.defaultLineHeight;
+        const left =
+          x *
+          (mode === WheelEvent.DOM_DELTA_PAGE
+            ? scroller.clientWidth
+            : mode === WheelEvent.DOM_DELTA_LINE
+              ? lineHeight
+              : 1);
+        const top =
+          y *
+          (mode === WheelEvent.DOM_DELTA_PAGE
+            ? scroller.clientHeight
+            : mode === WheelEvent.DOM_DELTA_LINE
+              ? lineHeight
+              : 1);
+        if (left === 0 && top === 0) return;
+        event.preventDefault();
+        scroller.scrollBy({ left, top, behavior: "instant" });
+      };
       private readonly onScroll = (): void => {
         this.updateViewportThumb();
       };
@@ -356,6 +385,7 @@ export const minimap: Extension = [
         if (id !== undefined && this.dom.hasPointerCapture(id)) this.dom.releasePointerCapture(id);
         this.observer.disconnect();
         this.resize.disconnect();
+        this.dom.removeEventListener("wheel", this.onWheel);
         this.view.scrollDOM.removeEventListener("scroll", this.onScroll);
         this.dom.remove();
       }

@@ -193,6 +193,42 @@ async function run(): Promise<void> {
   view.dispatch({ selection: { anchor: 0 } });
   stage("line-number-cursor-and-native-scrollbar-order");
   view.focus();
+  const priorMaxHeight = scroller.style.maxHeight;
+  const priorScrollTop = scroller.scrollTop;
+  scroller.style.maxHeight = "48px";
+  try {
+    scroller.scrollTop = 0;
+    check(
+      scroller.scrollHeight > scroller.clientHeight + 12,
+      "minimap wheel test has no scroll range",
+    );
+    const selection = view.state.selection;
+    const wheel = (init: WheelEventInit): WheelEvent => {
+      const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, ...init });
+      (minimap.querySelector("canvas") ?? minimap).dispatchEvent(event);
+      return event;
+    };
+    const down = wheel({ deltaY: 12 });
+    check(down.defaultPrevented, "minimap wheel was not routed to the editor");
+    await wait(() => scroller.scrollTop === 12, "minimap wheel down did not scroll the editor");
+    const zoom = wheel({ deltaY: 12, ctrlKey: true });
+    check(!zoom.defaultPrevented && scroller.scrollTop === 12, "minimap swallowed Ctrl+wheel");
+    wheel({ deltaY: -12 });
+    await wait(() => scroller.scrollTop === 0, "minimap wheel up did not scroll the editor");
+    wheel({ deltaMode: WheelEvent.DOM_DELTA_LINE, deltaY: 1 });
+    await wait(
+      () => scroller.scrollTop === Math.round(view.defaultLineHeight),
+      "line-mode wheel did not scroll by an editor line",
+    );
+    check(
+      view.state.selection.eq(selection) && document.activeElement === view.contentDOM,
+      "minimap wheel moved the caret or focus",
+    );
+  } finally {
+    scroller.style.maxHeight = priorMaxHeight;
+    scroller.scrollTop = priorScrollTop;
+  }
+  stage("minimap-wheel-scroll");
   const rows = view.contentDOM.querySelectorAll(".cm-table-row");
   const cell = rows[2]?.querySelector<HTMLElement>("[data-table-cell]");
   check(cell, "empty cell missing");
