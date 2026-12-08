@@ -222,7 +222,7 @@ export function sourceLineNumbers(
         borderRight: "0",
       },
       ".cm-lineNumbers .cm-gutterElement": {
-        cursor: "pointer",
+        cursor: "default",
         userSelect: "none",
         padding: "0 6px 0 8px",
         fontVariantNumeric: "tabular-nums",
