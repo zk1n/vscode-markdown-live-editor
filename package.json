@@ -22,6 +22,11 @@
   "files": [
     "dist/extension.cjs",
     "dist/webview.js",
+    "dist/workspace-match.cjs",
+    "dist/workspace-search.js",
+    "dist/workspace-search.css",
+    "dist/workspace-search.svg",
+    "dist/search-bin/**",
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
@@ -261,6 +266,10 @@
       {
         "command": "vscodeMarkdownLiveEditor.findInWorkspace",
         "title": "%workspaceSearch.command%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.previewReplaceInWorkspace",
+        "title": "%workspaceSearch.previewCommand%"
       }
     ],
     "keybindings": [
@@ -297,6 +306,12 @@
         "command": "vscodeMarkdownLiveEditor.findInWorkspace",
         "key": "ctrl+shift+f",
         "mac": "cmd+shift+f",
+        "when": "activeCustomEditorId == vscodeMarkdownLiveEditor.editor && webviewFocus"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.previewReplaceInWorkspace",
+        "key": "ctrl+shift+h",
+        "mac": "cmd+shift+h",
         "when": "activeCustomEditorId == vscodeMarkdownLiveEditor.editor && webviewFocus"
       }
     ],
@@ -418,7 +433,8 @@
     "package:vsix:ux-fourth-review": "npm run build && node ./scripts/package-vsix.mjs --ux-fourth-review",
     "package:vsix:ux-fifth-review": "npm run build && node ./scripts/package-vsix.mjs --ux-fifth-review",
     "package:vsix:ux-sixth-review": "npm run build && node ./scripts/package-vsix.mjs --ux-sixth-review",
-    "package:vsix:ux-seventh-review": "npm run build && node ./scripts/package-vsix.mjs --ux-seventh-review"
+    "package:vsix:ux-seventh-review": "npm run build && node ./scripts/package-vsix.mjs --ux-seventh-review",
+    "package:all": "npm run build && node ./scripts/package-all-vsix.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "6.11.0",

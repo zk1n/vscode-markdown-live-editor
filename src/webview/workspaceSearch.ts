@@ -17,6 +17,9 @@ const ignore = required("#ignore", HTMLInputElement);
 const include = required("#include", HTMLInputElement);
 const exclude = required("#exclude", HTMLInputElement);
 const openOnly = required("#openOnly", HTMLInputElement);
+const replacePane = required("#replace-section", HTMLDetailsElement);
+const replacement = required("#replacement", HTMLInputElement);
+const preserve = required("#preserve", HTMLInputElement);
 const toggles = [...document.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
 
 interface FileMessage {
@@ -29,7 +32,7 @@ interface FileMessage {
 
 type HostMessage =
   | FileMessage
-  | { readonly kind: "focus" }
+  | { readonly kind: "focus"; readonly mode: "search" | "preview" }
   | { readonly kind: "done"; readonly id: number; readonly summary: string }
   | { readonly kind: "error"; readonly id: number; readonly message: string };
 
@@ -60,6 +63,20 @@ function appendMore(): void {
       summary.textContent = file.label + " (" + String(file.hits.length) + ")";
       summary.title = file.label;
       state.element.append(summary);
+      const previewButton = document.createElement("button");
+      previewButton.type = "button";
+      previewButton.className = "preview";
+      previewButton.textContent = status.dataset["preview"] ?? "";
+      previewButton.addEventListener("click", () => {
+        api.postMessage({
+          kind: "preview",
+          id: file.id,
+          file: file.index,
+          replacement: replacement.value,
+          preserveCase: preserve.checked,
+        });
+      });
+      state.element.append(previewButton);
       results.append(state.element);
     }
     const fragment = document.createDocumentFragment();
@@ -171,6 +188,10 @@ more.addEventListener("click", () => {
 });
 window.addEventListener("message", ({ data }: MessageEvent<HostMessage>) => {
   if (data.kind === "focus") {
+    if (data.mode === "preview") {
+      replacePane.open = true;
+      document.body.classList.add("show-replace");
+    }
     query.focus();
     query.select();
   } else if (data.id === requestId) {
@@ -181,4 +202,11 @@ window.addEventListener("message", ({ data }: MessageEvent<HostMessage>) => {
     else status.textContent = data.message;
   }
 });
+replacePane.addEventListener("toggle", () => {
+  document.body.classList.toggle("show-replace", replacePane.open);
+});
+for (const control of [replacement, preserve])
+  control.addEventListener("input", () => {
+    api.postMessage({ kind: "cancel-preview" });
+  });
 api.postMessage({ kind: "ready" });

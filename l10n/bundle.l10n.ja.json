@@ -43,5 +43,11 @@
   "Could not open the search result.": "検索結果を開けませんでした。",
   "Search scope": "検索範囲",
   "Files to include": "含めるファイル",
-  "Files to exclude": "除外するファイル"
+  "Files to exclude": "除外するファイル",
+  "Replace preview": "置換プレビュー",
+  "Replace with": "置換後の文字列",
+  "Preserve Case": "大文字・小文字を保持",
+  "Preview replacements in this file": "このファイルの置換をプレビュー",
+  "{0}: Replace Preview": "{0}: 置換プレビュー",
+  "Could not preview this result. Search again and retry.": "この結果をプレビューできませんでした。再検索してください。"
 }

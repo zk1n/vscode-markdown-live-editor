@@ -1,13 +1,17 @@
 import * as vscode from "vscode";
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { constants, existsSync } from "node:fs";
+import { access, chmod, lstat } from "node:fs/promises";
 import { vscodeLocalizer } from "../localization.js";
 import { searchWorkspace, type SearchFileResult, type WorkspaceQuery } from "./searchWorkspace.js";
-import { WorkspaceMatcher } from "./matcher.js";
+import { boundedDocumentText } from "./fileSource.js";
+import { WorkspaceReplacePreview } from "./WorkspaceReplacePreview.js";
+import { resolveWorkspaceFile, sourceFingerprint } from "./searchSnapshot.js";
 import type { NativeSearchBridge } from "../editor/NativeSearchBridge.js";
 
 export const WORKSPACE_SEARCH_VIEW = "vscodeMarkdownLiveEditor.workspaceSearch";
 export const WORKSPACE_SEARCH_COMMAND = "vscodeMarkdownLiveEditor.findInWorkspace";
+export const WORKSPACE_PREVIEW_COMMAND = "vscodeMarkdownLiveEditor.previewReplaceInWorkspace";
 
 interface ActiveSearch {
   readonly id: number;
@@ -22,7 +26,10 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
   private view: vscode.WebviewView | undefined;
   private active: ActiveSearch | undefined;
   private ready = false;
-  private wantsFocus = false;
+  private opening: AbortController | undefined;
+  private wantsFocus: "search" | "preview" | undefined;
+  private previewInFlight: AbortController | undefined;
+  private readonly replacePreview: WorkspaceReplacePreview;
   private readonly worker: string;
   private readonly binary: string;
 
@@ -31,6 +38,7 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
     private readonly native: NativeSearchBridge,
   ) {
     this.worker = vscode.Uri.joinPath(extensionUri, "dist", "workspace-match.cjs").fsPath;
+    this.replacePreview = new WorkspaceReplacePreview(this.worker);
     this.binary = vscode.Uri.joinPath(
       extensionUri,
       "dist",
@@ -39,8 +47,8 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
     ).fsPath;
   }
 
-  async focus(): Promise<void> {
-    this.wantsFocus = true;
+  async focus(mode: "search" | "preview" = "search"): Promise<void> {
+    this.wantsFocus = mode;
     await vscode.commands.executeCommand(WORKSPACE_SEARCH_VIEW + ".focus");
     this.focusInput();
   }
@@ -65,6 +73,7 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
   }
 
   dispose(): void {
+    this.replacePreview.dispose();
     this.stop();
     this.view = undefined;
   }
@@ -74,12 +83,16 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
   }
 
   private focusInput(): void {
-    if (!this.wantsFocus || !this.ready) return;
-    this.wantsFocus = false;
-    this.post({ kind: "focus" });
+    if (this.wantsFocus === undefined || !this.ready) return;
+    this.post({ kind: "focus", mode: this.wantsFocus });
+    this.wantsFocus = undefined;
   }
 
   private stop(): void {
+    this.opening?.abort();
+    this.opening = undefined;
+    this.previewInFlight?.abort();
+    this.previewInFlight = undefined;
     this.active?.abort.abort();
     this.active = undefined;
   }
@@ -93,6 +106,49 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
     }
     if (value.kind === "cancel") {
       this.stop();
+      return;
+    }
+    if (value.kind === "cancel-preview") {
+      this.previewInFlight?.abort();
+      return;
+    }
+    if (value.kind === "preview") {
+      const state = this.active;
+      if (
+        state === undefined ||
+        !("id" in value) ||
+        value.id !== state.id ||
+        !("file" in value) ||
+        typeof value.file !== "number" ||
+        !Number.isSafeInteger(value.file) ||
+        !("replacement" in value) ||
+        typeof value.replacement !== "string" ||
+        value.replacement.length > 10_000
+      )
+        return;
+      const file = state.files[value.file];
+      if (file === undefined) return;
+      this.previewInFlight?.abort();
+      const controller = new AbortController();
+      this.previewInFlight = controller;
+      let shown = false;
+      try {
+        shown = await this.replacePreview.open(
+          file,
+          state.query,
+          value.replacement,
+          "preserveCase" in value && value.preserveCase === true,
+          controller.signal,
+        );
+      } catch {
+        // Do not apply any changes or leave stale success on abort/failure.
+      }
+      if (!shown && this.active === state && !controller.signal.aborted)
+        this.post({
+          kind: "error",
+          id: state.id,
+          message: t("Could not preview this result. Search again and retry."),
+        });
       return;
     }
     if (value.kind === "open") {
@@ -124,6 +180,8 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
     const active: ActiveSearch = { id: value.id, abort: new AbortController(), query, files: [] };
     this.active = active;
     try {
+      await ensureBinaryExecutable(this.binary);
+      if (this.active !== active) return;
       const result = await searchWorkspace(
         this.binary,
         this.worker,
@@ -155,35 +213,47 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
     const file = state.files[index];
     const original = file?.hits[ordinal];
     if (file === undefined || original === undefined) return;
-    const matcher = new WorkspaceMatcher(this.worker);
-    try {
-      const document = await vscode.workspace.openTextDocument(file.uri);
-      const version = document.version;
-      // Recompute against the current buffer, even for a just-opened file.
-      const result = await matcher.match(
-        { source: document.getText(), options: state.query, limit: ordinal + 1 },
-        state.abort.signal,
-      );
-      if (this.active !== state || document.version !== version || document.isClosed) return;
-      const hit = result.hits[ordinal];
-      const fallback = new vscode.Position(Math.min(original.startLine, document.lineCount - 1), 0);
-      const selection =
-        hit === undefined
-          ? new vscode.Selection(fallback, fallback)
-          : new vscode.Selection(hit.startLine, hit.startColumn, hit.endLine, hit.endColumn);
-      if (hit === undefined)
+    this.opening?.abort();
+    const opening = new AbortController();
+    this.opening = opening;
+    const stillCurrent = (): boolean => this.active === state && !opening.signal.aborted;
+    const refresh = (): void => {
+      if (stillCurrent())
         vscode.window.setStatusBarMessage(
           t("The match changed. Search again for the latest results."),
           4000,
         );
+    };
+    try {
+      if (!state.query.openOnly) {
+        const physical = await resolveWorkspaceFile(file.uri.fsPath, file.realRoots);
+        if (physical === undefined) {
+          refresh();
+          return;
+        }
+      }
+      if (!stillCurrent()) return;
+      const document = await vscode.workspace.openTextDocument(file.uri);
+      const version = document.version;
+      const text = boundedDocumentText(document);
+      if (!stillCurrent() || document.isClosed) return;
+      // An ordinal is not an identity: a new earlier match could change the target.
+      if (text === undefined || sourceFingerprint(text) !== file.fingerprint) {
+        refresh();
+        return;
+      }
+      const selection = new vscode.Selection(
+        original.startLine,
+        original.startColumn,
+        original.endLine,
+        original.endColumn,
+      );
       if (document.languageId === "markdown")
-        await this.native.revealWorkspaceMatch(document, selection, version);
+        await this.native.revealWorkspaceMatch(document, selection, version, opening.signal);
       else await vscode.window.showTextDocument(document, { selection, preserveFocus: false });
     } catch {
-      if (this.active === state)
+      if (stillCurrent())
         vscode.window.setStatusBarMessage(t("Could not open the search result."), 4000);
-    } finally {
-      matcher.dispose();
     }
   }
 
@@ -243,7 +313,19 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
       '<label class="option"><input id="openOnly" type="checkbox"> ' +
       label("Search only open editors") +
       "</label></form>" +
-      '<p id="status" role="status" data-searching="' +
+      '<details class="scope" id="replace-section"><summary>' +
+      label("Replace preview") +
+      "</summary>" +
+      '<label for="replacement">' +
+      label("Replace with") +
+      "</label>" +
+      '<input id="replacement" maxlength="10000" type="text" spellcheck="false">' +
+      '<label class="option"><input id="preserve" type="checkbox"> ' +
+      label("Preserve Case") +
+      "</label></details>" +
+      '<p id="status" role="status" data-preview="' +
+      label("Preview replacements in this file") +
+      '" data-searching="' +
       label("Searching…") +
       '"></p>' +
       '<div id="results"></div><button type="button" id="more" hidden>' +
@@ -286,4 +368,17 @@ function escapeHtml(value: string): string {
     };
     return entities[char] ?? char;
   });
+}
+
+/** A VSIX extraction may discard POSIX mode bits. Never chmod a symbolic link. */
+async function ensureBinaryExecutable(filename: string): Promise<void> {
+  if (process.platform === "win32") return;
+  const entry = await lstat(filename);
+  if (!entry.isFile()) throw new Error("Bundled ripgrep is not a regular file");
+  try {
+    await access(filename, constants.X_OK);
+  } catch {
+    await chmod(filename, 0o755);
+    await access(filename, constants.X_OK);
+  }
 }

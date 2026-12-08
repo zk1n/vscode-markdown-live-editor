@@ -1,5 +1,7 @@
 import * as vscode from "vscode";
 import { posix, relative, sep } from "node:path";
+import { realpath } from "node:fs/promises";
+import { resolveWorkspaceFile, sourceFingerprint } from "./searchSnapshot.js";
 import { createPathFilter, type SearchFilters } from "./pathFilters.js";
 import { findCandidates, type CandidateScope } from "./candidates.js";
 import { readSearchSource } from "./fileSource.js";
@@ -19,6 +21,8 @@ export interface SearchFileResult {
   readonly uri: vscode.Uri;
   readonly label: string;
   readonly hits: readonly WorkspaceSearchHit[];
+  readonly fingerprint: string;
+  readonly realRoots: readonly string[];
 }
 
 export interface WorkspaceSearchEnd {
@@ -96,6 +100,17 @@ export async function searchWorkspace(
     const validation = await matcher.match({ source: "", options: query, limit: 1 }, signal);
     if (validation.error === "invalid") return { count, skipped, truncated, invalid: true };
     if (validation.error !== undefined) throw new Error("Search worker unavailable");
+    const realRoots: string[] = [];
+    if (!query.openOnly) {
+      for (const folder of vscode.workspace.workspaceFolders ?? []) {
+        if (folder.uri.scheme !== "file") continue;
+        try {
+          realRoots.push(await realpath(folder.uri.fsPath));
+        } catch {
+          // An inaccessible root must not cause an out-of-scope read.
+        }
+      }
+    }
     for await (const uri of workspaceCandidates(query, binary, signal)) {
       signal.throwIfAborted();
       const folder = vscode.workspace.getWorkspaceFolder(uri);
@@ -115,7 +130,11 @@ export async function searchWorkspace(
       );
       let source;
       try {
-        source = await readSearchSource(uri, documents, signal);
+        const physical = query.openOnly
+          ? undefined
+          : await resolveWorkspaceFile(uri.fsPath, realRoots);
+        if (!query.openOnly && physical === undefined) continue;
+        source = await readSearchSource(uri, documents, signal, physical);
       } catch {
         signal.throwIfAborted();
         skipped++;
@@ -138,7 +157,13 @@ export async function searchWorkspace(
       const hits = result.hits.slice(0, remaining);
       if (hits.length > 0) {
         count += hits.length;
-        onFile({ uri, label: vscode.workspace.asRelativePath(uri, true), hits });
+        onFile({
+          uri,
+          label: vscode.workspace.asRelativePath(uri, true),
+          hits,
+          fingerprint: sourceFingerprint(source.text),
+          realRoots,
+        });
       }
       if (result.truncated || result.hits.length > remaining) {
         truncated = true;

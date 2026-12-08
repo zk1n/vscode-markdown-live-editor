@@ -1,40 +1,33 @@
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
+import { getLockedRipgrep, ripgrepTargets } from "./locked-ripgrep.mjs";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packageJson = JSON.parse(readFileSync(path.join(repositoryRoot, "package.json"), "utf8"));
-const require = createRequire(import.meta.url);
-const platformTarget = process.platform + "-" + process.arch;
-const supportedTargets = new Set([
-  "win32-x64",
-  "win32-arm64",
-  "darwin-x64",
-  "darwin-arm64",
-  "linux-x64",
-  "linux-arm64",
-]);
-const requestedTarget = process.argv.find((argument) => argument.startsWith("--target="))?.slice(9);
+const supportedTargets = new Set(Object.keys(ripgrepTargets));
+const targetIndex = process.argv.indexOf("--target");
+const requestedTarget =
+  targetIndex >= 0
+    ? process.argv[targetIndex + 1]
+    : process.argv.find((argument) => argument.startsWith("--target="))?.slice(9);
+if (targetIndex >= 0 && !requestedTarget) throw new Error("--target requires a platform.");
 if (requestedTarget && !supportedTargets.has(requestedTarget)) {
   throw new Error("Unsupported VSIX target: " + requestedTarget);
 }
-const target = process.argv.includes("--generic")
-  ? undefined
-  : (requestedTarget ?? (supportedTargets.has(platformTarget) ? platformTarget : undefined));
+const target = process.argv.includes("--generic") ? undefined : requestedTarget;
 const rgName = target?.startsWith("win32-") ? "rg.exe" : "rg";
-const rgPackage = "@vscode/ripgrep-" + target;
-function binaryAssets() {
-  if (target === undefined) return [];
-  const binary = require.resolve(rgPackage + "/bin/" + rgName);
-  return [
-    [binary, "dist/search-bin/" + rgName],
-    [require.resolve(rgPackage + "/LICENSE"), "dist/search-bin/ripgrep-LICENSE"],
-  ];
-}
 const artifactDirectory = path.join(repositoryRoot, "artifacts");
 const stabilityReview = process.argv.includes("--ux-stability-review");
 const interactionReview = process.argv.includes("--ux-interaction-review");
@@ -70,7 +63,7 @@ const artifactPath = path.join(
   artifactDirectory,
   `${packageJson.name}-${packageJson.version}${reviewBuild ? reviewSuffix : ""}${target ? "-" + target : ""}.vsix`,
 );
-const stagingDirectory = path.join(artifactDirectory, ".vsix-staging-" + (target ?? "generic"));
+
 const curatedReadme = "docs/public/README.md";
 const packageReadme = existsSync(path.join(repositoryRoot, curatedReadme))
   ? curatedReadme
@@ -176,7 +169,7 @@ export function validateManifestNls(manifest, files) {
   }
 }
 
-export function validateArtifact(archivePath) {
+export function validateArtifact(archivePath, assets) {
   const files = readArchiveFiles(archivePath);
   const entries = [...files.keys()];
   const actualEntries = new Set(entries);
@@ -194,16 +187,20 @@ export function validateArtifact(archivePath) {
     );
   }
   validateManifestNls(JSON.parse(files.get("extension/package.json").toString("utf8")), files);
-  for (const [source, entry] of binaryAssets()) {
+  for (const { data, target: entry } of assets) {
     const hash = (data) => createHash("sha256").update(data).digest("hex");
-    if (hash(readFileSync(source)) !== hash(files.get("extension/" + entry))) {
+    if (hash(data) !== hash(files.get("extension/" + entry))) {
       throw new Error("Packaged ripgrep asset checksum mismatch: " + entry);
     }
   }
   console.log(`Validated VSIX contents (${entries.length} entries): ${archivePath}`);
 }
 
-function packageVsix() {
+async function packageVsix() {
+  if (target && !target.startsWith("win32-") && process.platform === "win32") {
+    throw new Error("Use a Unix build agent for Unix VSIX targets to preserve executable mode.");
+  }
+  const assets = target ? await getLockedRipgrep(repositoryRoot, target) : [];
   const stagedFiles = [
     ["package.json", "package.json"],
     ["package.nls.json", "package.nls.json"],
@@ -217,7 +214,6 @@ function packageVsix() {
     ["dist/workspace-search.js", "dist/workspace-search.js"],
     ["dist/workspace-search.css", "dist/workspace-search.css"],
     ["dist/workspace-search.svg", "dist/workspace-search.svg"],
-    ...binaryAssets(),
     ["l10n/bundle.l10n.json", "l10n/bundle.l10n.json"],
     ["l10n/bundle.l10n.ja.json", "l10n/bundle.l10n.ja.json"],
   ];
@@ -229,12 +225,23 @@ function packageVsix() {
   }
 
   mkdirSync(artifactDirectory, { recursive: true });
-  rmSync(stagingDirectory, { force: true, recursive: true });
+  const stagingDirectory = mkdtempSync(path.join(artifactDirectory, ".vsix-staging-"));
   try {
     for (const [source, target] of stagedFiles) {
       const targetPath = path.join(stagingDirectory, target);
       mkdirSync(path.dirname(targetPath), { recursive: true });
       copyFileSync(path.resolve(repositoryRoot, source), targetPath);
+    }
+    for (const entry of assets) {
+      const output = path.join(stagingDirectory, entry.target);
+      mkdirSync(path.dirname(output), { recursive: true });
+      writeFileSync(output, entry.data, { mode: entry.mode });
+    }
+    if (target === undefined) {
+      const manifestPath = path.join(stagingDirectory, "package.json");
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+      manifest.files = manifest.files.filter((entry) => entry !== "dist/search-bin/**");
+      writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
     }
     if (seventhReview || sixthReview) {
       const suffixes = seventhReview
@@ -276,12 +283,12 @@ function packageVsix() {
       throw new Error(`vsce package failed with exit code ${result.status ?? "unknown"}.`);
     if (!existsSync(artifactPath))
       throw new Error(`VSIX packaging did not create ${artifactPath}.`);
-    validateArtifact(artifactPath);
+    validateArtifact(artifactPath, assets);
   } finally {
     rmSync(stagingDirectory, { force: true, recursive: true });
   }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  packageVsix();
+  await packageVsix();
 }

@@ -1,3 +1,4 @@
+import { WorkspaceReplacePreview } from "../../src/extension/workspaceSearch/WorkspaceReplacePreview.js";
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
@@ -73,6 +74,39 @@ export async function verifyWorkspaceSearch(
       Buffer.from(await vscode.workspace.fs.readFile(dirty)).toString("utf8"),
       "no match on disk",
     );
+    const dirtyResult = results.find((file) => file.uri.toString() === dirty.toString());
+    assert.ok(dirtyResult);
+    const preview = new WorkspaceReplacePreview(worker, "live-workspace-search-preview-test");
+    try {
+      const shown = await preview.open(
+        dirtyResult,
+        {
+          search: "needle",
+          caseSensitive: false,
+          regexp: false,
+          wholeWord: false,
+          include: "",
+          exclude: "",
+          useIgnore: true,
+          openOnly: false,
+        },
+        "replacement",
+        false,
+        new AbortController().signal,
+      );
+      assert.equal(shown, true);
+      const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+      assert.ok(tab?.input instanceof vscode.TabInputTextDiff);
+      const left = await vscode.workspace.openTextDocument(tab.input.original);
+      const right = await vscode.workspace.openTextDocument(tab.input.modified);
+      assert.equal(left.getText(), "needle no match on disk");
+      assert.equal(right.getText(), "replacement no match on disk");
+      assert.equal(document.getText(), "needle no match on disk");
+      assert.equal(document.isDirty, true);
+      await vscode.window.tabGroups.close(tab);
+    } finally {
+      preview.dispose();
+    }
     const opened = await vscode.window.showTextDocument(document);
     await vscode.commands.executeCommand("workbench.action.files.revert");
     assert.equal(opened.document.isDirty, false);

@@ -43,6 +43,7 @@ function planBoundedSearch(
   request: SearchRequest,
   maxResults: number,
   existingState?: EditorState,
+  preview?: { readonly preserveCase: boolean; readonly maxInsert: number },
 ): BoundedSearchResult {
   if (request.text.length > MAX_SOURCE_LENGTH || request.options.search.length > MAX_SEARCH_LENGTH)
     return { matches: [], error: "limit" };
@@ -51,6 +52,7 @@ function planBoundedSearch(
   if (!query.valid) return { matches: [], error: "invalid" };
   const state = existingState ?? EditorState.create({ doc: request.text });
   const matches: SearchMatch[] = [];
+  let inserted = 0;
   // Search the original document and filter whole matches, so selection boundaries
   // do not manufacture regex anchors/lookbehind or split a word.
   const cursor = query.getCursor(state);
@@ -62,23 +64,58 @@ function planBoundedSearch(
     const groups = Array.isArray(captures)
       ? captures.map((part: unknown) => (typeof part === "string" ? part : ""))
       : [];
-    const insert = query.regexp ? expandReplacement(query.replace, groups) : query.replace;
+    const replacement =
+      preview?.preserveCase === true
+        ? matchReplacementCase(state.doc.sliceString(from, to), query.replace)
+        : query.replace;
+    const insert = query.regexp
+      ? expandReplacement(
+          replacement,
+          groups,
+          preview === undefined ? Infinity : preview.maxInsert - inserted,
+        )
+      : replacement;
+    if (insert === undefined) return { matches: [], error: "limit" };
+    if (preview !== undefined && (inserted += insert.length) > preview.maxInsert)
+      return { matches: [], error: "limit" };
     matches.push({ from, to, insert });
   }
   return { matches };
 }
 
 /** CodeMirror replacement syntax: $$, $&, $1..$99. Unmatched captures are empty. */
-function expandReplacement(replacement: string, groups: readonly string[]): string {
-  return replacement.replace(/\$([$&]|\d+)/g, (literal: string, token: string) => {
-    if (token === "$") return "$";
-    if (token === "&") return groups[0] ?? "";
-    for (let length = token.length; length > 0; length--) {
-      const index = Number(token.slice(0, length));
-      if (index > 0 && index < groups.length) return (groups[index] ?? "") + token.slice(length);
+function expandReplacement(
+  replacement: string,
+  groups: readonly string[],
+  budget: number,
+): string | undefined {
+  const pieces: string[] = [];
+  let position = 0;
+  let size = 0;
+  for (const found of replacement.matchAll(/\$([$&]|\d+)/gu)) {
+    const token = found[1] ?? "";
+    let value = found[0];
+    if (token === "$") value = "$";
+    else if (token === "&") value = groups[0] ?? "";
+    else {
+      for (let length = Math.min(token.length, 2); length > 0; length--) {
+        const index = Number(token.slice(0, length));
+        if (index > 0 && index < groups.length) {
+          value = (groups[index] ?? "") + token.slice(length);
+          break;
+        }
+      }
     }
-    return literal;
-  });
+    const literal = replacement.slice(position, found.index);
+    size += literal.length + value.length;
+    if (size > budget) return;
+    pieces.push(literal, value);
+    position = found.index + found[0].length;
+  }
+  const tail = replacement.slice(position);
+  if (size + tail.length > budget) return;
+  pieces.push(tail);
+  return pieces.join("");
 }
 
 export function isSearchResult(value: unknown, length: number): value is SearchResult {
@@ -175,4 +212,84 @@ export function planWorkspaceFileSearch(
     truncated: result.truncated === true,
     ...(result.error === undefined ? {} : { error: result.error }),
   };
+}
+
+function matchReplacementCase(matched: string, replacement: string): string {
+  const splitWith = (separator: string): boolean =>
+    matched.includes(separator) &&
+    replacement.includes(separator) &&
+    matched.split(separator).length === replacement.split(separator).length;
+  const hyphen = splitWith("-");
+  const underscore = splitWith("_");
+  if (hyphen !== underscore) {
+    const separator = hyphen ? "-" : "_";
+    const parts = matched.split(separator);
+    return replacement
+      .split(separator)
+      .map((part, index) => matchReplacementCase(parts[index] ?? "", part))
+      .join(separator);
+  }
+  if (!matched || !replacement) return replacement;
+  if (matched === matched.toUpperCase()) return replacement.toUpperCase();
+  if (matched === matched.toLowerCase()) return replacement.toLowerCase();
+  const initial = matched.charAt(0);
+  const first = replacement.charAt(0);
+  if (initial !== initial.toLowerCase()) return first.toUpperCase() + replacement.slice(1);
+  if (initial !== initial.toUpperCase()) return first.toLowerCase() + replacement.slice(1);
+  return replacement;
+}
+
+export type WorkspaceReplacementPreview =
+  | { readonly kind: "preview"; readonly edits: readonly SearchMatch[]; readonly afterLf: string }
+  | { readonly kind: "rejected"; readonly reason: "invalid" | "stale" | "limit" };
+
+export interface ReplacementPreviewOptions {
+  readonly options: SearchOptions;
+  readonly preserveCase: boolean;
+  /** Positions are from the precise source snapshot that will be previewed. */
+  readonly selected?: readonly { readonly from: number; readonly to: number }[];
+  readonly limit?: number;
+}
+
+/** Only builds a diff preview; this does not authorize or apply a WorkspaceEdit. */
+export function planWorkspaceReplacementPreview(
+  source: string,
+  { options, preserveCase, selected, limit = MAX_WORKSPACE_RESULTS }: ReplacementPreviewOptions,
+): WorkspaceReplacementPreview {
+  const maxInsert = MAX_SOURCE_LENGTH;
+  if (
+    options.replace.length > MAX_SEARCH_LENGTH ||
+    source.length > MAX_SOURCE_LENGTH ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > MAX_WORKSPACE_RESULTS ||
+    (selected !== undefined && selected.length > limit)
+  )
+    return { kind: "rejected", reason: "limit" };
+  const state = EditorState.create({ doc: source });
+  const planned = planBoundedSearch({ text: source, options }, limit, state, {
+    preserveCase,
+    maxInsert,
+  });
+  if (planned.error === "invalid") return { kind: "rejected", reason: "invalid" };
+  if (planned.truncated === true || planned.error !== undefined)
+    return { kind: "rejected", reason: "limit" };
+  const key = ({ from, to }: { from: number; to: number }): string =>
+    String(from) + ":" + String(to);
+  const wanted = selected === undefined ? undefined : new Set(selected.map(key));
+  const edits =
+    wanted === undefined
+      ? planned.matches
+      : planned.matches.filter((edit) => wanted.has(key(edit)));
+  if (wanted !== undefined && (wanted.size !== selected?.length || edits.length !== wanted.size))
+    return { kind: "rejected", reason: "stale" };
+  const pieces: string[] = [];
+  let position = 0;
+  for (const edit of edits) {
+    if (edit.from < position) return { kind: "rejected", reason: "stale" };
+    pieces.push(state.doc.sliceString(position, edit.from), edit.insert.replace(/\r\n?/gu, "\n"));
+    position = edit.to;
+  }
+  pieces.push(state.doc.sliceString(position));
+  return { kind: "preview", edits, afterLf: pieces.join("") };
 }

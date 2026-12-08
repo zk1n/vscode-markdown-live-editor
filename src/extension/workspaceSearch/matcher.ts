@@ -1,6 +1,9 @@
 import { Worker } from "node:worker_threads";
-import type { WorkspaceFileSearchResult } from "../../core/search/searchPlan.js";
-import type { WorkspaceMatchJob } from "./matchWorker.js";
+import type {
+  WorkspaceFileSearchResult,
+  WorkspaceReplacementPreview,
+} from "../../core/search/searchPlan.js";
+import type { WorkspaceMatchJob, WorkspacePreviewJob } from "./matchWorker.js";
 
 const DEFAULT_TIMEOUT_MS = 2_000;
 
@@ -11,11 +14,24 @@ export class WorkspaceMatcher {
 
   constructor(private readonly entryPoint: string) {}
 
-  async match(
+  match(
     job: WorkspaceMatchJob,
     signal: AbortSignal,
     timeoutMs = DEFAULT_TIMEOUT_MS,
   ): Promise<WorkspaceFileSearchResult> {
+    return this.#send(job, signal, timeoutMs, { hits: [], truncated: false, error: "timeout" });
+  }
+
+  preview(job: WorkspacePreviewJob, signal: AbortSignal): Promise<WorkspaceReplacementPreview> {
+    return this.#send(job, signal, DEFAULT_TIMEOUT_MS, { kind: "rejected", reason: "limit" });
+  }
+
+  async #send<Result>(
+    job: WorkspaceMatchJob | WorkspacePreviewJob,
+    signal: AbortSignal,
+    timeoutMs: number,
+    timeout: Result,
+  ): Promise<Result> {
     signal.throwIfAborted();
     if (this.#busy) throw new Error("Workspace matcher already has an active job");
     const worker = (this.#worker ??= this.#start());
@@ -29,7 +45,7 @@ export class WorkspaceMatcher {
           worker.off("exit", onExit);
           signal.removeEventListener("abort", onAbort);
         };
-        const onMessage = (result: WorkspaceFileSearchResult): void => {
+        const onMessage = (result: Result): void => {
           clean();
           resolve(result);
         };
@@ -51,7 +67,7 @@ export class WorkspaceMatcher {
         const timer = setTimeout(() => {
           clean();
           this.dispose();
-          resolve({ hits: [], truncated: false, error: "timeout" });
+          resolve(timeout);
         }, timeoutMs);
 
         worker.once("message", onMessage);

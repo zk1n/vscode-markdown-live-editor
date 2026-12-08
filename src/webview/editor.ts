@@ -472,6 +472,7 @@ class MarkdownWebviewController {
           this.isSourceReady() &&
           !this.composition.isActive &&
           !this.view.composing &&
+          !this.view.compositionStarted &&
           !this.pendingEdits.hasPending &&
           !this.pendingEdits.hasInFlight &&
           typeof anchor === "number" &&

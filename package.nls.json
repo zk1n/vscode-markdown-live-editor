@@ -41,5 +41,6 @@
   "command.table-source": "Markdown Live Editor: Toggle Table Source",
   "command.image-source": "Markdown Live Editor: Edit Image Source",
   "workspaceSearch.title": "Workspace Search",
-  "workspaceSearch.command": "Markdown Live Editor: Search Workspace"
+  "workspaceSearch.command": "Markdown Live Editor: Search Workspace",
+  "workspaceSearch.previewCommand": "Markdown Live Editor: Workspace Replace Preview"
 }

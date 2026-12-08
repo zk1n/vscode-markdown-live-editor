@@ -26,7 +26,12 @@ interface Session {
   readonly sessionId: string;
   controllerId: string | undefined;
   pendingSelection:
-    | { readonly version: number; readonly selection: vscode.Selection; readonly workspace?: true }
+    | {
+        readonly version: number;
+        readonly selection: vscode.Selection;
+        readonly workspace?: true;
+        readonly signal?: AbortSignal;
+      }
     | undefined;
   busy: boolean;
 }
@@ -69,7 +74,7 @@ export class NativeSearchBridge implements vscode.Disposable {
           return;
         const pending = session.pendingSelection;
         session.pendingSelection = undefined;
-        if (pending.version !== document.version) return;
+        if (pending.signal?.aborted === true || pending.version !== document.version) return;
         const selection = pending.selection;
         void panel.webview.postMessage({
           kind: pending.workspace === true ? "workspace-search-reveal" : "native-search-return",
@@ -169,9 +174,10 @@ export class NativeSearchBridge implements vscode.Disposable {
     document: vscode.TextDocument,
     selection: vscode.Selection,
     version: number,
+    signal: AbortSignal,
   ): Promise<void> {
-    if (document.isClosed || document.version !== version) return;
-    const pending = { selection, version, workspace: true } as const;
+    if (signal.aborted || document.isClosed || document.version !== version) return;
+    const pending = { selection, version, signal, workspace: true } as const;
     const session = [...this.sessions].reverse().find((item) => item.document === document);
     if (session !== undefined) {
       session.pendingSelection = pending;

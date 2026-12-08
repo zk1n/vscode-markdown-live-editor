@@ -102,3 +102,10 @@ mark {
   color: var(--vscode-input-foreground);
   border: 1px solid var(--vscode-input-border, transparent);
 }
+.preview {
+  display: none;
+  margin: 4px 0 4px 10px;
+}
+.show-replace .preview {
+  display: inline-block;
+}

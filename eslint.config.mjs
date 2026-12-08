@@ -6,6 +6,7 @@ export default tseslint.config(
   {
     ignores: [
       "delivery/**",
+      "artifacts/.vsix-staging-*/**",
       ".tmp/**",
       "dist/**",
       "node_modules/**",

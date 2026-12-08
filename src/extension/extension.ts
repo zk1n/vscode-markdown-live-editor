@@ -27,6 +27,7 @@ import {
   MarkdownOutlineTreeProvider,
 } from "./outline/MarkdownOutlineTreeProvider.js";
 import {
+  WORKSPACE_PREVIEW_COMMAND,
   WORKSPACE_SEARCH_COMMAND,
   WORKSPACE_SEARCH_VIEW,
   WorkspaceSearchView,
@@ -209,6 +210,9 @@ export function activate(context: vscode.ExtensionContext): void {
       webviewOptions: { retainContextWhenHidden: true },
     }),
     vscode.commands.registerCommand(WORKSPACE_SEARCH_COMMAND, () => workspaceSearch.focus()),
+    vscode.commands.registerCommand(WORKSPACE_PREVIEW_COMMAND, () =>
+      workspaceSearch.focus("preview"),
+    ),
     vscode.commands.registerCommand("vscodeMarkdownLiveEditor.returnToLive", () => {
       const active = editorSessions.activeStatusSession;
       if (active !== undefined)

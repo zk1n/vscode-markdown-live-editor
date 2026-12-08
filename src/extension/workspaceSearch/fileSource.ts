@@ -3,6 +3,12 @@ import { open, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_OPEN_CODE_UNITS = 5_000_000;
+
+export function boundedDocumentText(document: vscode.TextDocument): string | undefined {
+  const end = document.lineAt(document.lineCount - 1).range.end;
+  return document.offsetAt(end) > MAX_OPEN_CODE_UNITS ? undefined : document.getText();
+}
 
 export type SearchSource =
   | { readonly kind: "text"; readonly text: string }
@@ -12,17 +18,21 @@ export async function readSearchSource(
   uri: vscode.Uri,
   openDocuments: ReadonlyMap<string, vscode.TextDocument>,
   signal: AbortSignal,
+  physicalPath?: string,
 ): Promise<SearchSource> {
   const document = openDocuments.get(uri.toString());
-  if (document !== undefined && !document.isClosed)
-    return { kind: "text", text: document.getText() };
+  if (document !== undefined && !document.isClosed) {
+    const text = boundedDocumentText(document);
+    return text === undefined ? { kind: "skip", reason: "limit" } : { kind: "text", text };
+  }
   if (uri.scheme !== "file") return { kind: "skip", reason: "unsupported" };
   signal.throwIfAborted();
   // Do not read devices or named pipes, including behind an opted-in symlink.
-  const info = await stat(uri.fsPath);
+  const filename = physicalPath ?? uri.fsPath;
+  const info = await stat(filename);
   if (!info.isFile()) return { kind: "skip", reason: "unsupported" };
   if (info.size > MAX_FILE_BYTES) return { kind: "skip", reason: "limit" };
-  const handle = await open(uri.fsPath, constants.O_RDONLY | constants.O_NONBLOCK);
+  const handle = await open(filename, constants.O_RDONLY | constants.O_NONBLOCK);
   let bytes: Buffer;
   try {
     const current = await handle.stat();

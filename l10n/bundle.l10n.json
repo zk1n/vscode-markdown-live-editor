@@ -43,5 +43,11 @@
   "Could not open the search result.": "Could not open the search result.",
   "Search scope": "Search scope",
   "Files to include": "Files to include",
-  "Files to exclude": "Files to exclude"
+  "Files to exclude": "Files to exclude",
+  "Replace preview": "Replace preview",
+  "Replace with": "Replace with",
+  "Preserve Case": "Preserve Case",
+  "Preview replacements in this file": "Preview replacements in this file",
+  "{0}: Replace Preview": "{0}: Replace Preview",
+  "Could not preview this result. Search again and retry.": "Could not preview this result. Search again and retry."
 }
