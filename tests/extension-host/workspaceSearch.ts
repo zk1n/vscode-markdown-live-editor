@@ -23,6 +23,8 @@ export async function verifyWorkspaceSearch(
   const prefix = "live-search-test-" + randomUUID();
   const directory = vscode.Uri.joinPath(workspace, prefix);
   await vscode.workspace.fs.createDirectory(directory);
+  const secondName = `live-batch-${randomUUID()}.md`;
+  const secondUri = vscode.Uri.joinPath(directory, secondName);
   const files = new Map<vscode.Uri, Uint8Array>([
     [vscode.Uri.joinPath(directory, "normal.md"), Buffer.from("first\r\n日本😀 ＮＥＥＤＬＥ\r\n")],
     [vscode.Uri.joinPath(directory, "utf16.txt"), Buffer.from("\uFEFFneedle", "utf16le")],
@@ -207,7 +209,7 @@ export async function verifyWorkspaceSearch(
     await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
 
     await vscode.window.showTextDocument(document);
-    await verifyLiveReplacement(markdown, replaceQuery, worker, extension);
+    await verifyLiveReplacement(markdown, replaceQuery, worker, extension, secondUri, secondName);
     const opened = await vscode.window.showTextDocument(document);
     await vscode.commands.executeCommand("workbench.action.files.revert");
     assert.equal(opened.document.isDirty, false);
@@ -217,7 +219,9 @@ export async function verifyWorkspaceSearch(
     );
   } finally {
     for (const uri of files.keys()) await deleteFixture(uri);
-    await vscode.workspace.fs.delete(directory);
+    await deleteFixture(secondUri);
+    // The runner owns this temporary workspace and removes the directory after VS Code exits.
+    // Deleting a watched directory while the extension host is alive can fail on Windows.
   }
 }
 
@@ -226,8 +230,41 @@ async function verifyLiveReplacement(
   query: Parameters<typeof replaceWorkspaceMatches>[2],
   worker: string,
   extension: vscode.Uri,
+  secondUri: vscode.Uri,
+  secondName: string,
 ): Promise<void> {
   const doc = await vscode.workspace.openTextDocument(file.uri);
+  const secondOriginal = "another needle\r\n";
+  const firstOriginal = doc.getText();
+  const marker = " [prior unsaved edit]";
+  const dirtyEdit = new vscode.WorkspaceEdit();
+  dirtyEdit.insert(doc.uri, new vscode.Position(0, 0), marker);
+  assert.equal(await vscode.workspace.applyEdit(dirtyEdit), true);
+  const firstDirty = marker + firstOriginal;
+  assert.equal(doc.getText(), firstDirty);
+  await vscode.workspace.fs.writeFile(secondUri, Buffer.from(secondOriginal));
+  assert.ok(
+    !vscode.workspace.textDocuments.some(({ uri }) => uri.toString() === secondUri.toString()),
+  );
+  const searchResults: SearchFileResult[] = [];
+  const binary = vscode.Uri.joinPath(
+    extension,
+    "dist",
+    "search-bin",
+    process.platform === "win32" ? "rg.exe" : "rg",
+  ).fsPath;
+  const filename = file.uri.path.split("/").at(-1);
+  assert.ok(filename);
+  const batchQuery = { ...query, include: `**/{${filename},${secondName}}` };
+  await searchWorkspace(binary, worker, batchQuery, new AbortController().signal, (found) => {
+    if (
+      found.uri.toString() === file.uri.toString() ||
+      found.uri.toString() === secondUri.toString()
+    )
+      searchResults.push(found);
+  });
+  assert.equal(searchResults.length, 2);
+  assert.ok(searchResults.every(({ hits }) => hits.length === 1));
   const diagnostics = new BoundedDiagnosticLog();
   const port = new VscodeDocumentPort(diagnostics);
   const coordinator = new DocumentSyncCoordinator(port, diagnostics);
@@ -261,8 +298,8 @@ async function verifyLiveReplacement(
     assert.ok(controllerUris().includes(file.uri.toString()));
     const result = await replaceWorkspaceMatches(
       worker,
-      [{ file, hits: file.hits }],
-      query,
+      searchResults.map((found) => ({ file: found, hits: found.hits })),
+      batchQuery,
       "live-wrote",
       false,
       new AbortController().signal,
@@ -271,22 +308,34 @@ async function verifyLiveReplacement(
     );
     assert.deepEqual(
       result,
-      { outcome: "ok", applied: 1, skipped: 0 },
-      "Live webview did not acknowledge and apply",
+      { outcome: "ok", applied: 2, skipped: 0 },
+      "Live webview did not acknowledge and apply the grouped batch",
     );
     assert.ok(doc.getText().includes("live-wrote\r\n"));
+    assert.ok(doc.getText().startsWith(marker));
+    const second = await vscode.workspace.openTextDocument(secondUri);
+    assert.equal(second.getText(), "another live-wrote\r\n");
+    assert.equal(second.isDirty, true);
+    assert.deepEqual(
+      Buffer.from(await vscode.workspace.fs.readFile(file.uri)),
+      Buffer.from(firstOriginal),
+    );
+    assert.deepEqual(
+      Buffer.from(await vscode.workspace.fs.readFile(secondUri)),
+      Buffer.from(secondOriginal),
+    );
     assert.ok(doc.isDirty);
     const ackUntil = Date.now() + 3_000;
-    let second;
-    while (second === undefined && Date.now() < ackUntil) {
+    let nextLease;
+    while (nextLease === undefined && Date.now() < ackUntil) {
       // Getting a new lease at the new version requires the real webview to
       // have consumed both the previous unlock and the document update.
-      second = await bridge.lockForReplacement(doc, doc.version, new AbortController().signal);
-      if (second === undefined) await new Promise<void>((resolve) => setTimeout(resolve, 30));
+      nextLease = await bridge.lockForReplacement(doc, doc.version, new AbortController().signal);
+      if (nextLease === undefined) await new Promise<void>((resolve) => setTimeout(resolve, 30));
     }
-    assert.ok(second?.valid(), "Live webview did not consume the update and release");
-    assert.ok(second);
-    second.dispose();
+    assert.ok(nextLease?.valid(), "Live webview did not consume the update and release");
+    assert.ok(nextLease);
+    nextLease.dispose();
     console.log(
       "Live workspace replace: real controller acknowledged, applied, synchronized, and released.",
     );
@@ -298,6 +347,21 @@ async function verifyLiveReplacement(
   }
   await vscode.window.showTextDocument(doc);
   await vscode.commands.executeCommand("undo");
+  const second = await vscode.workspace.openTextDocument(secondUri);
+  assert.equal(doc.getText(), firstDirty, "Grouped Undo must preserve the earlier unsaved edit");
+  assert.equal(second.getText(), secondOriginal, "Grouped Undo must restore the other file too");
+  assert.equal(doc.isDirty, true);
+  assert.equal(second.isDirty, false);
+  assert.deepEqual(
+    Buffer.from(await vscode.workspace.fs.readFile(file.uri)),
+    Buffer.from(firstOriginal),
+  );
+  assert.deepEqual(
+    Buffer.from(await vscode.workspace.fs.readFile(secondUri)),
+    Buffer.from(secondOriginal),
+  );
+  await vscode.commands.executeCommand("undo");
+  assert.equal(doc.getText(), firstOriginal);
   assert.equal(doc.isDirty, false);
   await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
 }
