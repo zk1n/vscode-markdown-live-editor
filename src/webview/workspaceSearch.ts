@@ -33,6 +33,7 @@ const openOnly = required("#openOnly", HTMLInputElement);
 const replacePane = required("#replace-section", HTMLDetailsElement);
 const replacement = required("#replacement", HTMLInputElement);
 const preserve = required("#preserve", HTMLInputElement);
+const replaceAll = document.querySelector<HTMLButtonElement>("#replace-all");
 const toggles = [...document.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
 
 interface FileMessage {
@@ -46,7 +47,21 @@ interface FileMessage {
 type HostMessage =
   | FileMessage
   | { readonly kind: "focus"; readonly mode: "search" | "preview" }
-  | { readonly kind: "done"; readonly id: number; readonly summary: string }
+  | {
+      readonly kind: "done";
+      readonly id: number;
+      readonly summary: string;
+      readonly canReplace?: boolean;
+      readonly canReplaceAll?: boolean;
+    }
+  | { readonly kind: "replace-working"; readonly id: number }
+  | { readonly kind: "replace-idle"; readonly id: number }
+  | {
+      readonly kind: "replace-result";
+      readonly id: number;
+      readonly message: string;
+      readonly refresh: boolean;
+    }
   | { readonly kind: "error"; readonly id: number; readonly message: string };
 
 interface FileState {
@@ -63,6 +78,42 @@ let maxVisible = PAGE;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let composing = false;
 let currentFile = 0;
+let canReplace = false;
+let canReplaceAll = false;
+let replacing = false;
+let replacementNote: string | undefined;
+let replacementComposing = false;
+
+function updateReplacementControls(): void {
+  if (replaceAll)
+    replaceAll.disabled = !canReplaceAll || replacing || replacementComposing || files.length === 0;
+  for (const button of results.querySelectorAll<HTMLButtonElement>(".apply-replace"))
+    button.disabled = !canReplace || replacing || replacementComposing;
+}
+
+function requestReplace(scope: "all" | "file" | "hit", file?: number, hit?: number): void {
+  if (replacing || replacementComposing || (scope === "all" ? !canReplaceAll : !canReplace)) return;
+  api.postMessage({
+    kind: "replace",
+    id: requestId,
+    scope,
+    file,
+    hit,
+    replacement: replacement.value,
+    preserveCase: preserve.checked,
+  });
+}
+
+function replacementButton(scope: "file" | "hit", file: number, hit?: number): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "preview apply-replace";
+  button.textContent = status.dataset[scope === "file" ? "replaceFile" : "replaceHit"] ?? "";
+  button.addEventListener("click", () => {
+    requestReplace(scope, file, hit);
+  });
+  return button;
+}
 
 function appendMore(): void {
   while (currentFile < files.length && rendered < maxVisible) {
@@ -89,7 +140,7 @@ function appendMore(): void {
           preserveCase: preserve.checked,
         });
       });
-      state.element.append(previewButton);
+      state.element.append(previewButton, replacementButton("file", file.index));
       results.append(state.element);
     }
     const fragment = document.createDocumentFragment();
@@ -116,17 +167,25 @@ function appendMore(): void {
       button.addEventListener("click", () => {
         api.postMessage({ kind: "open", id: file.id, file: file.index, hit: ordinal });
       });
-      fragment.append(button);
+      const row = document.createElement("div");
+      row.className = "match-row";
+      const apply = replacementButton("hit", file.index, ordinal);
+      apply.title = apply.textContent;
+      apply.setAttribute("aria-label", apply.textContent);
+      apply.textContent = "↪";
+      row.append(button, apply);
+      fragment.append(row);
     }
     state.element.append(fragment);
     if (state.next === file.hits.length) currentFile++;
   }
   more.hidden = currentFile >= files.length;
+  updateReplacementControls();
 }
 
 function run(): void {
   if (!query.value || composing) return;
-  status.textContent = status.dataset["searching"] ?? "";
+  status.textContent = replacementNote ?? status.dataset["searching"] ?? "";
   const pressed = (id: string): boolean =>
     toggles.find((button) => button.id === id)?.getAttribute("aria-pressed") === "true";
   api.postMessage({
@@ -154,6 +213,11 @@ function reset(): void {
   results.replaceChildren();
   more.hidden = true;
   status.textContent = "";
+  canReplace = false;
+  canReplaceAll = false;
+  replacing = false;
+  replacementNote = undefined;
+  updateReplacementControls();
 }
 
 function schedule(): void {
@@ -213,9 +277,33 @@ window.addEventListener("message", ({ data }: MessageEvent<HostMessage>) => {
     if (data.kind === "file") {
       files.push({ file: data, next: 0 });
       appendMore();
-    } else if (data.kind === "done") status.textContent = data.summary;
-    else status.textContent = data.message;
+    } else if (data.kind === "done") {
+      status.textContent = replacementNote ? replacementNote + " · " + data.summary : data.summary;
+      canReplace = data.canReplace === true;
+      canReplaceAll = data.canReplaceAll === true;
+      updateReplacementControls();
+    } else if (data.kind === "replace-working" || data.kind === "replace-idle") {
+      replacing = data.kind === "replace-working";
+      updateReplacementControls();
+    } else if (data.kind === "replace-result") {
+      if (data.refresh) {
+        reset();
+        replacementNote = data.message;
+        run();
+      } else status.textContent = data.message;
+    } else status.textContent = data.message;
   }
+});
+replaceAll?.addEventListener("click", () => {
+  requestReplace("all");
+});
+replacement.addEventListener("compositionstart", () => {
+  replacementComposing = true;
+  updateReplacementControls();
+});
+replacement.addEventListener("compositionend", () => {
+  replacementComposing = false;
+  updateReplacementControls();
 });
 replacePane.addEventListener("toggle", () => {
   document.body.classList.toggle("show-replace", replacePane.open);

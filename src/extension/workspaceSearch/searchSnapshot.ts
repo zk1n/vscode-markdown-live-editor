@@ -1,9 +1,37 @@
 import { createHash } from "node:crypto";
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
+import { realpathSync, statSync, type BigIntStats } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 
 export function sourceFingerprint(text: string): string {
   return createHash("sha256").update(text.replace(/\r\n?/gu, "\n"), "utf16le").digest("hex");
+}
+
+export interface PhysicalSearchSource {
+  readonly path: string;
+  readonly identity: string;
+}
+
+export function physicalIdentity(path: string, info: BigIntStats): string {
+  return info.ino === 0n ? path : `${String(info.dev)}:${String(info.ino)}`;
+}
+
+export async function physicalSearchSource(
+  path: string,
+): Promise<PhysicalSearchSource | undefined> {
+  const real = await realpath(path);
+  const info = await stat(real, { bigint: true });
+  return info.isFile() ? { path: real, identity: physicalIdentity(real, info) } : undefined;
+}
+
+export function physicalSearchSourceNow(path: string): PhysicalSearchSource | undefined {
+  try {
+    const real = realpathSync.native(path);
+    const info = statSync(real, { bigint: true });
+    return info.isFile() ? { path: real, identity: physicalIdentity(real, info) } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function insideRoot(root: string, file: string): boolean {

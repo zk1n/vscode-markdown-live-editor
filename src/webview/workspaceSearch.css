@@ -109,3 +109,19 @@ mark {
 .show-replace .preview {
   display: inline-block;
 }
+
+.match-row {
+  display: flex;
+  align-items: center;
+}
+.match-row .match {
+  flex: 1;
+}
+.match-row .apply-replace {
+  flex: 0 0 auto;
+  margin: 0 2px;
+}
+.apply-replace:disabled,
+#replace-all:disabled {
+  opacity: 0.5;
+}

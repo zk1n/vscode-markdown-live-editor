@@ -49,5 +49,13 @@
   "Preserve Case": "大文字・小文字を保持",
   "Preview replacements in this file": "このファイルの置換をプレビュー",
   "{0}: Replace Preview": "{0}: 置換プレビュー",
-  "Could not preview this result. Search again and retry.": "この結果をプレビューできませんでした。再検索してください。"
+  "Could not preview this result. Search again and retry.": "この結果をプレビューできませんでした。再検索してください。",
+  "Replace": "置換",
+  "Replace All": "すべて置換",
+  "Replace found matches in this file": "このファイルの検索結果を置換",
+  "Replace this match": "この一致を置換",
+  "Replace {0} matches in {1} files?": "{1} ファイルの {0} 件を置換しますか？",
+  "{0} replacements applied; {1} files skipped.": "{0} 件を置換、{1} ファイルをスキップしました。",
+  "Replace was not applied. Search again and retry.": "置換しませんでした。再検索してやり直してください。",
+  "Replace could not be verified. Inspect the files before retrying.": "置換結果を確認できませんでした。再実行する前にファイルを確認してください。"
 }

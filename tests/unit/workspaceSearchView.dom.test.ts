@@ -12,7 +12,7 @@ it("defers IME queries, suppresses stale results and opens a matching ordinal", 
     '<form id="form"><textarea id="query"></textarea>' +
     '<input id="include"><input id="exclude"><input id="ignore" type="checkbox" checked>' +
     '<input id="openOnly" type="checkbox"><button id="clear"></button></form>' +
-    '<details id="replace-section"><input id="replacement"><input id="preserve"></details>' +
+    '<details id="replace-section"><input id="replacement"><input id="preserve"><button id="replace-all" disabled></button></details>' +
     '<p id="status" data-searching="Searching" data-preview="Preview"></p><div id="results"></div>' +
     '<button id="more" hidden></button>';
   const post = vi.fn<(message: Record<string, unknown>) => void>();
@@ -64,4 +64,36 @@ it("defers IME queries, suppresses stale results and opens a matching ordinal", 
   expect(post).toHaveBeenLastCalledWith(
     expect.objectContaining({ kind: "preview", file: 1, replacement: "" }),
   );
+  const button = document.querySelector<HTMLButtonElement>(".match-row .apply-replace");
+  const all = document.querySelector<HTMLButtonElement>("#replace-all");
+  expect(button?.disabled).toBe(true);
+  window.dispatchEvent(
+    new MessageEvent("message", {
+      data: {
+        kind: "done",
+        id: second?.["id"],
+        summary: "partial",
+        canReplace: true,
+        canReplaceAll: false,
+      },
+    }),
+  );
+  expect(all?.disabled).toBe(true);
+  expect(button?.disabled).toBe(false);
+  button?.click();
+  expect(post).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      kind: "replace",
+      scope: "hit",
+      id: second?.["id"],
+      file: 1,
+      hit: 0,
+    }),
+  );
+  window.dispatchEvent(
+    new MessageEvent("message", {
+      data: { kind: "replace-working", id: second?.["id"] },
+    }),
+  );
+  expect(button?.disabled).toBe(true);
 });

@@ -1,7 +1,13 @@
 import * as vscode from "vscode";
 import { posix, relative, sep } from "node:path";
 import { realpath } from "node:fs/promises";
-import { resolveWorkspaceFile, sourceFingerprint } from "./searchSnapshot.js";
+import {
+  insideRoot,
+  physicalSearchSource,
+  resolveWorkspaceFile,
+  sourceFingerprint,
+  type PhysicalSearchSource,
+} from "./searchSnapshot.js";
 import { createPathFilter, type SearchFilters } from "./pathFilters.js";
 import { findCandidates, type CandidateScope } from "./candidates.js";
 import { readSearchSource } from "./fileSource.js";
@@ -23,6 +29,7 @@ export interface SearchFileResult {
   readonly hits: readonly WorkspaceSearchHit[];
   readonly fingerprint: string;
   readonly realRoots: readonly string[];
+  readonly physicalSource: PhysicalSearchSource | undefined;
 }
 
 export interface WorkspaceSearchEnd {
@@ -129,12 +136,25 @@ export async function searchWorkspace(
         vscode.workspace.textDocuments.map((doc) => [doc.uri.toString(), doc]),
       );
       let source;
+      let physicalSource: PhysicalSearchSource | undefined;
       try {
         const physical = query.openOnly
           ? undefined
           : await resolveWorkspaceFile(uri.fsPath, realRoots);
         if (!query.openOnly && physical === undefined) continue;
-        source = await readSearchSource(uri, documents, signal, physical);
+        if (uri.scheme === "file")
+          physicalSource = await physicalSearchSource(physical ?? uri.fsPath).catch(
+            () => undefined,
+          );
+        if (
+          !query.openOnly &&
+          physicalSource !== undefined &&
+          !realRoots.some((root) => insideRoot(root, physicalSource?.path ?? ""))
+        ) {
+          skipped++;
+          continue;
+        }
+        source = await readSearchSource(uri, documents, signal, physicalSource?.path ?? physical);
       } catch {
         signal.throwIfAborted();
         skipped++;
@@ -163,6 +183,7 @@ export async function searchWorkspace(
           hits,
           fingerprint: sourceFingerprint(source.text),
           realRoots,
+          physicalSource,
         });
       }
       if (result.truncated || result.hits.length > remaining) {

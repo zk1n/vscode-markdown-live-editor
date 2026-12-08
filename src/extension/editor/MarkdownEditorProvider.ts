@@ -453,6 +453,35 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
           });
         return;
       }
+      if (
+        typeof value === "object" &&
+        value !== null &&
+        "kind" in value &&
+        value.kind === "workspace-replace-lock-ack"
+      ) {
+        if (
+          "controllerId" in value &&
+          typeof value.controllerId === "string" &&
+          value.controllerId === currentControllerId &&
+          "documentUri" in value &&
+          value.documentUri === documentUri &&
+          "sessionId" in value &&
+          value.sessionId === sessionId &&
+          "protocolVersion" in value &&
+          value.protocolVersion === PROTOCOL_VERSION &&
+          "token" in value &&
+          typeof value.token === "string" &&
+          value.token.length === 36 &&
+          "version" in value &&
+          typeof value.version === "number" &&
+          Number.isSafeInteger(value.version) &&
+          "accepted" in value &&
+          typeof value.accepted === "boolean" &&
+          !lifecycle.disposed
+        )
+          nativeSearch?.replaceAck(value.controllerId, value.token, value.version, value.accepted);
+        return;
+      }
       if (isEditorStateCandidate(value)) {
         const report = decodeEditorStateMessage(value);
         if (

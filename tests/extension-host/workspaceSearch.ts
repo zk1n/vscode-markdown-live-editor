@@ -1,8 +1,16 @@
+import { replaceWorkspaceMatches } from "../../src/extension/workspaceSearch/WorkspaceReplaceService.js";
 import { WorkspaceReplacePreview } from "../../src/extension/workspaceSearch/WorkspaceReplacePreview.js";
 import assert from "node:assert/strict";
+import { link } from "node:fs/promises";
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
+import { BoundedDiagnosticLog } from "../../src/core/diagnostics/diagnosticLog.js";
+import { DocumentSyncCoordinator } from "../../src/core/sync/documentSyncCoordinator.js";
+import { MarkdownEditorProvider } from "../../src/extension/editor/MarkdownEditorProvider.js";
+import { NativeSearchBridge } from "../../src/extension/editor/NativeSearchBridge.js";
+import { createDocumentChangeHandler } from "../../src/extension/extension.js";
+import { VscodeDocumentPort } from "../../src/extension/sync/VscodeDocumentPort.js";
 import {
   searchWorkspace,
   type SearchFileResult,
@@ -107,6 +115,99 @@ export async function verifyWorkspaceSearch(
     } finally {
       preview.dispose();
     }
+
+    const replaceQuery = {
+      search: "needle",
+      include: "",
+      exclude: "",
+      caseSensitive: false,
+      wholeWord: false,
+      regexp: false,
+      useIgnore: true,
+      openOnly: false,
+    };
+    const result = await replaceWorkspaceMatches(
+      worker,
+      [{ file: dirtyResult, hits: dirtyResult.hits }],
+      replaceQuery,
+      "replaced",
+      false,
+      new AbortController().signal,
+    );
+    assert.deepEqual(result, { outcome: "ok", applied: 1, skipped: 0 });
+    assert.equal(document.getText(), "replaced no match on disk");
+    assert.equal(document.isDirty, true);
+    assert.equal(
+      Buffer.from(await vscode.workspace.fs.readFile(dirty)).toString("utf8"),
+      "no match on disk",
+    );
+    const stale = await replaceWorkspaceMatches(
+      worker,
+      [{ file: dirtyResult, hits: dirtyResult.hits }],
+      replaceQuery,
+      "wrong",
+      false,
+      new AbortController().signal,
+    );
+    assert.deepEqual(stale, { outcome: "ok", applied: 0, skipped: 1 });
+    await vscode.window.showTextDocument(document);
+    await vscode.commands.executeCommand("undo");
+    assert.equal(document.getText(), "needle no match on disk");
+
+    const alias = vscode.Uri.joinPath(directory, "dirty-alias.sql");
+    await link(dirty.fsPath, alias.fsPath);
+    files.set(alias, Buffer.of());
+    const aliasResults: SearchFileResult[] = [];
+    const aliasQuery = {
+      ...replaceQuery,
+      search: "no match on disk",
+      include: "**/dirty-alias.sql",
+    };
+    await searchWorkspace(binary, worker, aliasQuery, new AbortController().signal, (file) => {
+      if (file.uri.toString() === alias.toString()) aliasResults.push(file);
+    });
+    const aliasResult = aliasResults[0];
+    assert.ok(aliasResult);
+    const aliasWrite = await replaceWorkspaceMatches(
+      worker,
+      [{ file: aliasResult, hits: aliasResult.hits }],
+      aliasQuery,
+      "should not replace",
+      false,
+      new AbortController().signal,
+    );
+    assert.deepEqual(
+      aliasWrite,
+      { outcome: "ok", applied: 0, skipped: 1 },
+      "dirty normal-editor alias must block writes",
+    );
+    assert.equal(document.getText(), "needle no match on disk");
+    assert.equal(
+      Buffer.from(await vscode.workspace.fs.readFile(alias)).toString("utf8"),
+      "no match on disk",
+    );
+
+    assert.ok(markdown);
+    const markdownWrite = await replaceWorkspaceMatches(
+      worker,
+      [{ file: markdown, hits: markdown.hits }],
+      replaceQuery,
+      "replaced",
+      false,
+      new AbortController().signal,
+    );
+    assert.deepEqual(markdownWrite, { outcome: "ok", applied: 1, skipped: 0 });
+    const markdownDoc = await vscode.workspace.openTextDocument(markdown.uri);
+    assert.equal(markdownDoc.eol, vscode.EndOfLine.CRLF);
+    assert.ok(markdownDoc.getText().includes("replaced\r\n"));
+    assert.ok(markdownDoc.isDirty);
+    await vscode.window.showTextDocument(markdownDoc);
+    await vscode.commands.executeCommand("undo");
+    assert.equal(markdownDoc.isDirty, false);
+    await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+
+    await vscode.window.showTextDocument(document);
+    await verifyLiveReplacement(markdown, replaceQuery, worker, extension);
     const opened = await vscode.window.showTextDocument(document);
     await vscode.commands.executeCommand("workbench.action.files.revert");
     assert.equal(opened.document.isDirty, false);
@@ -118,6 +219,87 @@ export async function verifyWorkspaceSearch(
     for (const uri of files.keys()) await deleteFixture(uri);
     await vscode.workspace.fs.delete(directory);
   }
+}
+
+async function verifyLiveReplacement(
+  file: SearchFileResult,
+  query: Parameters<typeof replaceWorkspaceMatches>[2],
+  worker: string,
+  extension: vscode.Uri,
+): Promise<void> {
+  const doc = await vscode.workspace.openTextDocument(file.uri);
+  const diagnostics = new BoundedDiagnosticLog();
+  const port = new VscodeDocumentPort(diagnostics);
+  const coordinator = new DocumentSyncCoordinator(port, diagnostics);
+  const bridge = new NativeSearchBridge();
+  const provider = new MarkdownEditorProvider(coordinator, {
+    diagnosticMode: "preview",
+    diagnostics,
+    webviewScriptPath: vscode.Uri.joinPath(extension, "dist", "webview.js"),
+    nativeSearch: bridge,
+  });
+  const cancel = new vscode.CancellationTokenSource();
+  const listener = vscode.workspace.onDidChangeTextDocument(
+    createDocumentChangeHandler(port, coordinator, diagnostics),
+  );
+  const panel = vscode.window.createWebviewPanel(
+    "live-workspace-replace-probe",
+    "Live Workspace Replace Probe",
+    { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
+    { enableScripts: true, retainContextWhenHidden: true },
+  );
+  try {
+    await provider.resolveCustomTextEditor(doc, panel, cancel.token);
+    const until = Date.now() + 8_000;
+    while (!diagnostics.copyText().includes("provider.controller.activated") && Date.now() < until)
+      await new Promise<void>((resolve) => setTimeout(resolve, 30));
+    assert.ok(
+      diagnostics.copyText().includes("provider.controller.activated"),
+      "Actual Live webview did not become ready",
+    );
+    const controllerUris = (): string[] => bridge.replacementSessionUris();
+    assert.ok(controllerUris().includes(file.uri.toString()));
+    const result = await replaceWorkspaceMatches(
+      worker,
+      [{ file, hits: file.hits }],
+      query,
+      "live-wrote",
+      false,
+      new AbortController().signal,
+      (d, v, signal) => bridge.lockForReplacement(d, v, signal),
+      controllerUris,
+    );
+    assert.deepEqual(
+      result,
+      { outcome: "ok", applied: 1, skipped: 0 },
+      "Live webview did not acknowledge and apply",
+    );
+    assert.ok(doc.getText().includes("live-wrote\r\n"));
+    assert.ok(doc.isDirty);
+    const ackUntil = Date.now() + 3_000;
+    let second;
+    while (second === undefined && Date.now() < ackUntil) {
+      // Getting a new lease at the new version requires the real webview to
+      // have consumed both the previous unlock and the document update.
+      second = await bridge.lockForReplacement(doc, doc.version, new AbortController().signal);
+      if (second === undefined) await new Promise<void>((resolve) => setTimeout(resolve, 30));
+    }
+    assert.ok(second?.valid(), "Live webview did not consume the update and release");
+    assert.ok(second);
+    second.dispose();
+    console.log(
+      "Live workspace replace: real controller acknowledged, applied, synchronized, and released.",
+    );
+  } finally {
+    panel.dispose();
+    listener.dispose();
+    cancel.dispose();
+    bridge.dispose();
+  }
+  await vscode.window.showTextDocument(doc);
+  await vscode.commands.executeCommand("undo");
+  assert.equal(doc.isDirty, false);
+  await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
 }
 
 async function deleteFixture(uri: vscode.Uri): Promise<void> {

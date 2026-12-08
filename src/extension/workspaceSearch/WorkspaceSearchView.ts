@@ -6,6 +6,7 @@ import { vscodeLocalizer } from "../localization.js";
 import { searchWorkspace, type SearchFileResult, type WorkspaceQuery } from "./searchWorkspace.js";
 import { boundedDocumentText } from "./fileSource.js";
 import { WorkspaceReplacePreview } from "./WorkspaceReplacePreview.js";
+import { replaceWorkspaceMatches } from "./WorkspaceReplaceService.js";
 import { resolveWorkspaceFile, sourceFingerprint } from "./searchSnapshot.js";
 import type { NativeSearchBridge } from "../editor/NativeSearchBridge.js";
 
@@ -18,6 +19,8 @@ interface ActiveSearch {
   readonly abort: AbortController;
   readonly query: WorkspaceQuery;
   readonly files: SearchFileResult[];
+  complete: boolean;
+  partial: boolean;
 }
 
 const t = vscodeLocalizer.t.bind(vscodeLocalizer);
@@ -26,6 +29,7 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
   private view: vscode.WebviewView | undefined;
   private active: ActiveSearch | undefined;
   private ready = false;
+  private replacing = false;
   private opening: AbortController | undefined;
   private wantsFocus: "search" | "preview" | undefined;
   private previewInFlight: AbortController | undefined;
@@ -151,6 +155,99 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
         });
       return;
     }
+    if (value.kind === "replace") {
+      const state = this.active;
+      if (
+        state === undefined ||
+        !state.complete ||
+        this.replacing ||
+        !("id" in value) ||
+        value.id !== state.id ||
+        !("scope" in value) ||
+        !("replacement" in value) ||
+        typeof value.replacement !== "string" ||
+        value.replacement.length > 10_000
+      )
+        return;
+      const replacement = value.replacement;
+      const preserveCase = "preserveCase" in value && value.preserveCase === true;
+      let targets;
+      if (value.scope === "all") {
+        if (state.partial) return;
+        targets = state.files.map((file) => ({ file, hits: file.hits }));
+      } else if (
+        (value.scope === "file" || value.scope === "hit") &&
+        "file" in value &&
+        typeof value.file === "number" &&
+        Number.isSafeInteger(value.file)
+      ) {
+        const file = state.files[value.file];
+        if (file === undefined) return;
+        if (value.scope === "file") targets = [{ file, hits: file.hits }];
+        else {
+          if (
+            !("hit" in value) ||
+            typeof value.hit !== "number" ||
+            !Number.isSafeInteger(value.hit)
+          )
+            return;
+          const hit = file.hits[value.hit];
+          if (hit === undefined) return;
+          targets = [{ file, hits: [hit] }];
+        }
+      } else return;
+      if (targets.length === 0) return;
+      this.replacing = true;
+      this.post({ kind: "replace-working", id: state.id });
+      try {
+        if (value.scope === "all") {
+          const confirm = t("Replace All");
+          if (
+            (await vscode.window.showWarningMessage(
+              t(
+                "Replace {0} matches in {1} files?",
+                targets.reduce((sum, item) => sum + item.hits.length, 0),
+                targets.length,
+              ),
+              { modal: true },
+              confirm,
+            )) !== confirm
+          )
+            return;
+        }
+        state.abort.signal.throwIfAborted();
+        const result = await replaceWorkspaceMatches(
+          this.worker,
+          targets,
+          state.query,
+          replacement,
+          preserveCase,
+          state.abort.signal,
+          (document, version, signal) => this.native.lockForReplacement(document, version, signal),
+          () => this.native.replacementSessionUris(),
+        );
+        const message =
+          result.outcome === "ok"
+            ? t("{0} replacements applied; {1} files skipped.", result.applied, result.skipped)
+            : result.outcome === "rejected"
+              ? t("Replace was not applied. Search again and retry.")
+              : t("Replace could not be verified. Inspect the files before retrying.");
+        if (this.active === state)
+          this.post({ kind: "replace-result", id: state.id, message, refresh: true });
+        else vscode.window.setStatusBarMessage(message, 5000);
+      } catch {
+        if (!state.abort.signal.aborted && this.active === state)
+          this.post({
+            kind: "error",
+            id: state.id,
+            message: t("Replace could not be verified. Inspect the files before retrying."),
+          });
+      } finally {
+        this.replacing = false;
+        this.post({ kind: "replace-idle", id: state.id });
+      }
+      return;
+    }
     if (value.kind === "open") {
       if (!("id" in value) || !("file" in value) || !("hit" in value)) return;
       const state = this.active;
@@ -181,7 +278,14 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
       });
       return;
     }
-    const active: ActiveSearch = { id: value.id, abort: new AbortController(), query, files: [] };
+    const active: ActiveSearch = {
+      id: value.id,
+      abort: new AbortController(),
+      query,
+      files: [],
+      complete: false,
+      partial: true,
+    };
     this.active = active;
     try {
       if (!query.openOnly) await ensureBinaryExecutable(this.binary);
@@ -197,9 +301,13 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
           this.post({ kind: "file", id: active.id, index, label: file.label, hits: file.hits });
         },
       );
-      if (this.active === active)
+      if (this.active === active) {
+        active.complete = !result.invalid;
+        active.partial = result.truncated || result.skipped !== 0;
         this.post({
           kind: "done",
+          canReplace: active.complete,
+          canReplaceAll: active.complete && !active.partial,
           id: active.id,
           summary: result.invalid
             ? t("Invalid regular expression.")
@@ -207,6 +315,7 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
               (result.truncated ? " · " + t("Result limit reached") : "") +
               (result.skipped ? " · " + t("{0} files not searched", result.skipped) : ""),
         });
+      }
     } catch {
       if (this.active === active)
         this.post({ kind: "error", id: active.id, message: t("Workspace search did not finish.") });
@@ -318,7 +427,7 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
       label("Search only open editors") +
       "</label></form>" +
       '<details class="scope" id="replace-section"><summary>' +
-      label("Replace preview") +
+      label("Replace") +
       "</summary>" +
       '<label for="replacement">' +
       label("Replace with") +
@@ -326,9 +435,16 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
       '<input id="replacement" maxlength="10000" type="text" spellcheck="false">' +
       '<label class="option"><input id="preserve" type="checkbox"> ' +
       label("Preserve Case") +
-      "</label></details>" +
+      "</label>" +
+      '<button type="button" id="replace-all" disabled>' +
+      label("Replace All") +
+      "</button></details>" +
       '<p id="status" role="status" data-preview="' +
       label("Preview replacements in this file") +
+      '" data-replace-file="' +
+      label("Replace found matches in this file") +
+      '" data-replace-hit="' +
+      label("Replace this match") +
       '" data-searching="' +
       label("Searching…") +
       '"></p>' +

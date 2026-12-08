@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { WorkspaceReplacementLease, type ReplacementLease } from "./WorkspaceReplacementLease.js";
 import { vscodeLocalizer } from "../localization.js";
 import { PROTOCOL_VERSION } from "../../protocol/messages.js";
 import type { NativeSearchRequest } from "../../protocol/nativeSearchMessages.js";
@@ -35,6 +36,7 @@ interface Session {
       }
     | undefined;
   busy: boolean;
+  readonly replace: WorkspaceReplacementLease;
 }
 export class NativeSearchBridge implements vscode.Disposable {
   private readonly sessions = new Set<Session>();
@@ -45,6 +47,7 @@ export class NativeSearchBridge implements vscode.Disposable {
     sessionId: string,
   ): {
     ready(controllerId: string): void;
+    replaceAck(controllerId: string, token: string, version: number, accepted: boolean): void;
     report(report: MarkdownEditorStateReport): void;
     search(request: NativeSearchRequest): Promise<void>;
     dispose(): void;
@@ -56,12 +59,24 @@ export class NativeSearchBridge implements vscode.Disposable {
       controllerId: undefined,
       pendingSelection: this.opening.get(document.uri.toString()),
       busy: false,
+      replace: new WorkspaceReplacementLease(
+        (message) => panel.webview.postMessage(message),
+        () => document.version,
+      ),
     };
     this.opening.delete(document.uri.toString());
     this.sessions.add(session);
+    const visibility = panel.onDidChangeViewState(() => {
+      if (panel.visible) session.replace.retryUnlock();
+    });
     return {
       ready: (controllerId) => {
+        if (session.controllerId !== controllerId) session.replace.controllerChanged();
         session.controllerId = controllerId;
+      },
+      replaceAck: (controllerId, token, version, accepted) => {
+        if (session.controllerId === controllerId)
+          session.replace.acknowledge(controllerId, token, version, accepted);
       },
       report: (report) => {
         if (
@@ -106,6 +121,7 @@ export class NativeSearchBridge implements vscode.Disposable {
           if (
             !this.sessions.has(session) ||
             !panel.active ||
+            session.replace.locked ||
             document.isClosed ||
             request.documentUri !== document.uri.toString() ||
             request.sessionId !== sessionId ||
@@ -154,10 +170,64 @@ export class NativeSearchBridge implements vscode.Disposable {
         }
       },
       dispose: () => {
+        visibility.dispose();
+        session.replace.dispose();
         this.sessions.delete(session);
       },
     };
   }
+  public replacementSessionUris(): string[] {
+    return [...this.sessions].map(({ document }) => document.uri.toString());
+  }
+
+  public async lockForReplacement(
+    document: vscode.TextDocument,
+    version: number,
+    signal: AbortSignal,
+  ): Promise<ReplacementLease | undefined> {
+    const sessions = [...this.sessions].filter((session) => session.document === document);
+    if (sessions.length === 0) return undefined;
+    const leases: ReplacementLease[] = [];
+    const dispose = (): void => {
+      for (const lease of leases) lease.dispose();
+    };
+    try {
+      await Promise.all(
+        sessions.map(async (session) => {
+          const controllerId = session.controllerId;
+          if (controllerId === undefined || session.busy || document.version !== version) return;
+          const lease = await session.replace.acquire(
+            {
+              documentUri: document.uri.toString(),
+              sessionId: session.sessionId,
+              controllerId,
+            },
+            version,
+            signal,
+          );
+          if (lease !== undefined) leases.push(lease);
+        }),
+      );
+      if (leases.length !== sessions.length) {
+        dispose();
+        return;
+      }
+      return {
+        valid: () =>
+          !signal.aborted &&
+          !document.isClosed &&
+          document.version === version &&
+          [...this.sessions].filter((session) => session.document === document).length ===
+            sessions.length &&
+          leases.every((lease) => lease.valid()),
+        dispose,
+      };
+    } catch {
+      dispose();
+      return undefined;
+    }
+  }
+
   public async returnToLive(): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     if (editor?.document.languageId !== "markdown") return;
@@ -223,6 +293,7 @@ export class NativeSearchBridge implements vscode.Disposable {
   }
 
   public dispose(): void {
+    for (const session of this.sessions) session.replace.dispose();
     this.sessions.clear();
     this.opening.clear();
   }
