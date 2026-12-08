@@ -1,6 +1,19 @@
 import type { WorkspaceSearchHit } from "../core/search/searchPlan.js";
 
-declare function acquireVsCodeApi(): { postMessage(value: object): void };
+interface FormState {
+  readonly search: string;
+  readonly include: string;
+  readonly exclude: string;
+  readonly noIgnore: boolean;
+  readonly openOnly: boolean;
+  readonly pressed: readonly string[];
+}
+
+declare function acquireVsCodeApi(): {
+  postMessage(value: object): void;
+  getState(): FormState | undefined;
+  setState(state: FormState): void;
+};
 
 const api = acquireVsCodeApi();
 
@@ -145,6 +158,7 @@ function reset(): void {
 
 function schedule(): void {
   reset();
+  if (!composing) saveForm();
   if (query.value && !composing) timer = setTimeout(run, 220);
 }
 
@@ -180,6 +194,7 @@ document.querySelector("#form")?.addEventListener("submit", (event) => {
 document.querySelector("#clear")?.addEventListener("click", () => {
   query.value = "";
   reset();
+  saveForm();
   query.focus();
 });
 more.addEventListener("click", () => {
@@ -209,4 +224,56 @@ for (const control of [replacement, preserve])
   control.addEventListener("input", () => {
     api.postMessage({ kind: "cancel-preview" });
   });
+function saveForm(): void {
+  api.setState({
+    search: query.value,
+    include: include.value,
+    exclude: exclude.value,
+    noIgnore: !ignore.checked,
+    openOnly: openOnly.checked,
+    pressed: toggles
+      .filter((button) => button.getAttribute("aria-pressed") === "true")
+      .map((button) => button.id),
+  });
+}
+
+query.addEventListener("keydown", (event) => {
+  if (
+    event.key === "ArrowDown" &&
+    !event.isComposing &&
+    !composing &&
+    query.selectionEnd === query.value.length
+  ) {
+    const first = results.querySelector<HTMLButtonElement>(".match");
+    if (first) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+});
+results.addEventListener("keydown", (event) => {
+  if (
+    (event.key !== "ArrowDown" && event.key !== "ArrowUp") ||
+    !(event.target instanceof HTMLButtonElement)
+  )
+    return;
+  const enabled = [...results.querySelectorAll<HTMLButtonElement>("details[open] .match")];
+  const index = enabled.indexOf(event.target);
+  if (index < 0) return;
+  event.preventDefault();
+  const next = enabled[index + (event.key === "ArrowDown" ? 1 : -1)];
+  if (next) next.focus();
+  else if (index === 0 && event.key === "ArrowUp") query.focus();
+});
+const restored = api.getState();
+if (restored) {
+  query.value = restored.search;
+  include.value = restored.include;
+  exclude.value = restored.exclude;
+  ignore.checked = !restored.noIgnore;
+  openOnly.checked = restored.openOnly;
+  for (const button of toggles)
+    button.setAttribute("aria-pressed", String(restored.pressed.includes(button.id)));
+}
 api.postMessage({ kind: "ready" });
+if (restored?.search) schedule();

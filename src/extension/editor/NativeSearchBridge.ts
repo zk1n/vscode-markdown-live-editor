@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { vscodeLocalizer } from "../localization.js";
 import { PROTOCOL_VERSION } from "../../protocol/messages.js";
 import type { NativeSearchRequest } from "../../protocol/nativeSearchMessages.js";
 import type { MarkdownEditorStateReport } from "./MarkdownEditorSessionRegistry.js";
@@ -56,6 +57,7 @@ export class NativeSearchBridge implements vscode.Disposable {
       pendingSelection: this.opening.get(document.uri.toString()),
       busy: false,
     };
+    this.opening.delete(document.uri.toString());
     this.sessions.add(session);
     return {
       ready: (controllerId) => {
@@ -69,12 +71,21 @@ export class NativeSearchBridge implements vscode.Disposable {
           report.composing ||
           report.recoveryActive ||
           report.barrierActive ||
+          (session.pendingSelection.workspace === true && report.pendingSourceEdits === true) ||
           session.controllerId === undefined
         )
           return;
         const pending = session.pendingSelection;
         session.pendingSelection = undefined;
-        if (pending.signal?.aborted === true || pending.version !== document.version) return;
+        if (pending.signal?.aborted === true) return;
+        if (pending.version !== document.version) {
+          if (pending.workspace === true)
+            vscode.window.setStatusBarMessage(
+              vscodeLocalizer.t("The match changed. Search again for the latest results."),
+              4000,
+            );
+          return;
+        }
         const selection = pending.selection;
         void panel.webview.postMessage({
           kind: pending.workspace === true ? "workspace-search-reveal" : "native-search-return",
@@ -195,14 +206,19 @@ export class NativeSearchBridge implements vscode.Disposable {
     }
     const key = document.uri.toString();
     this.opening.set(key, pending);
+    const discard = (): void => {
+      if (this.opening.get(key) === pending) this.opening.delete(key);
+    };
+    signal.addEventListener("abort", discard, { once: true });
     try {
       await vscode.commands.executeCommand(
         "vscode.openWith",
         document.uri,
         "vscodeMarkdownLiveEditor.editor",
       );
-    } finally {
-      if (this.opening.get(key) === pending) this.opening.delete(key);
+    } catch (error) {
+      discard();
+      throw error;
     }
   }
 

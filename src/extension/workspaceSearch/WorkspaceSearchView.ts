@@ -169,7 +169,11 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
     if (query === undefined || !Number.isSafeInteger(value.id)) return;
     this.stop();
     if (!query.search) return;
-    if (!vscode.workspace.isTrusted || !existsSync(this.worker) || !existsSync(this.binary)) {
+    if (
+      !vscode.workspace.isTrusted ||
+      !existsSync(this.worker) ||
+      (!query.openOnly && !existsSync(this.binary))
+    ) {
       this.post({
         kind: "error",
         id: value.id,
@@ -180,7 +184,7 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
     const active: ActiveSearch = { id: value.id, abort: new AbortController(), query, files: [] };
     this.active = active;
     try {
-      await ensureBinaryExecutable(this.binary);
+      if (!query.openOnly) await ensureBinaryExecutable(this.binary);
       if (this.active !== active) return;
       const result = await searchWorkspace(
         this.binary,

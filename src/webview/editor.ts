@@ -489,6 +489,10 @@ class MarkdownWebviewController {
             scrollIntoView: true,
           });
           this.view.focus();
+        } else {
+          this.showRichNotice(
+            "文書の編集中は検索結果に移動できません。入力を確定してから再検索してください。",
+          );
         }
         return;
       }
@@ -912,6 +916,7 @@ class MarkdownWebviewController {
       composing: this.composition.isActive || this.view.composing,
       recoveryActive: this.recoveryActive,
       barrierActive: this.barriers.isFrozen,
+      pendingSourceEdits: this.pendingEdits.hasPending || this.pendingEdits.hasInFlight,
       insertSpaces: this.insertSpaces,
       tabSize: this.tabSize,
       indentSize: this.indentSize,

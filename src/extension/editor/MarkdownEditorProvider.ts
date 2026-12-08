@@ -462,11 +462,12 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
           report.value.controllerId === currentControllerId &&
           !lifecycle.disposed
         ) {
-          this.options.sessionRegistry?.reportEditorState(
+          const accepted = this.options.sessionRegistry?.reportEditorState(
             sessionId,
             report.value.controllerId,
             report.value,
           );
+          if (accepted === false) return;
           nativeSearch?.report(report.value);
           saveAsImages.report(report.value);
           const active = this.options.sessionRegistry?.activeStatusSession;
