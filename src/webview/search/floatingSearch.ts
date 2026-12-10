@@ -19,6 +19,7 @@ import { createControlledTooltip, type ControlledTooltip } from "../controlledTo
 import { executeSearch, type SearchExecutor } from "./searchExecutor.js";
 import type { SearchMatch, SearchOptions, SearchResult } from "./searchPlan.js";
 import {
+  clearWorkspaceSearchReveal,
   revealSearchMatch,
   searchReveal,
   searchPresentation,
@@ -26,6 +27,28 @@ import {
 } from "../livePreview/searchReveal.js";
 
 const setMatches = StateEffect.define<readonly SearchMatch[]>();
+export const setWorkspaceSearchHighlights =
+  StateEffect.define<readonly { from: number; to: number }[]>();
+export const workspaceHighlights = StateField.define({
+  create: () => Decoration.none,
+  update(value, transaction) {
+    let next = transaction.docChanged ? Decoration.none : value;
+    for (const effect of transaction.effects) {
+      if (effect.is(setWorkspaceSearchHighlights)) {
+        next = Decoration.set(
+          effect.value
+            .filter(({ from, to }) => from < to)
+            .map(({ from, to }) =>
+              Decoration.mark({ class: "cm-workspace-search-match" }).range(from, to),
+            ),
+          true,
+        );
+      }
+    }
+    return next;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
 const BUSY_STATUS_DELAY_MS = 200;
 export const searchMatches = StateField.define<readonly SearchMatch[]>({
   create: () => [],
@@ -39,7 +62,12 @@ const currentHighlight = StateField.define({
   create: () => Decoration.none,
   update(value, transaction) {
     let next = transaction.docChanged ? Decoration.none : value;
-    for (const effect of transaction.effects)
+    for (const effect of transaction.effects) {
+      if (
+        effect.is(clearWorkspaceSearchReveal) &&
+        transaction.startState.field(searchReveal, false)?.workspace === true
+      )
+        next = Decoration.none;
       if (effect.is(revealSearchMatch)) {
         const match = effect.value;
         next =
@@ -49,6 +77,7 @@ const currentHighlight = StateField.define({
               ])
             : Decoration.none;
       }
+    }
     return next;
   },
   provide: (field) => EditorView.decorations.from(field),
@@ -593,6 +622,7 @@ export function createFloatingSearch(options: {
       searchMatches,
       highlights,
       currentHighlight,
+      workspaceHighlights,
       ViewPlugin.fromClass(FloatingSearch),
       keymap.of([
         {
@@ -717,6 +747,10 @@ export function createFloatingSearch(options: {
         ".cm-floating-search button:disabled, .cm-floating-search button[aria-disabled=true]": {
           opacity: "0.45",
           cursor: "default",
+        },
+        ".cm-workspace-search-match": {
+          background: "var(--vscode-editor-findMatchHighlightBackground, #ea5c004d)",
+          outline: "1px solid var(--vscode-editor-findMatchHighlightBorder, transparent)",
         },
         ".cm-source-search-match": {
           background: "var(--vscode-editor-findMatchHighlightBackground, #ea5c004d)",

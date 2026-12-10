@@ -1,7 +1,13 @@
 import { StateEffect, StateField } from "@codemirror/state";
 
 /** Presentation only. Search may reveal hidden source without enabling raw editing. */
-export const revealSearchMatch = StateEffect.define<{ from: number; to: number } | undefined>();
+interface RevealedMatch {
+  from: number;
+  to: number;
+  workspace?: true;
+}
+export const revealSearchMatch = StateEffect.define<RevealedMatch | undefined>();
+export const clearWorkspaceSearchReveal = StateEffect.define();
 /** A saved editor selection is not an editing intent while the search form owns focus. */
 export const setSearchPresentation = StateEffect.define<boolean>();
 export const searchPresentation = StateField.define<boolean>({
@@ -12,11 +18,14 @@ export const searchPresentation = StateField.define<boolean>({
     return value;
   },
 });
-export const searchReveal = StateField.define<{ from: number; to: number } | undefined>({
+export const searchReveal = StateField.define<RevealedMatch | undefined>({
   create: () => undefined,
   update(value, transaction) {
     let next = transaction.docChanged ? undefined : value;
-    for (const effect of transaction.effects) if (effect.is(revealSearchMatch)) next = effect.value;
+    for (const effect of transaction.effects) {
+      if (effect.is(revealSearchMatch)) next = effect.value;
+      else if (effect.is(clearWorkspaceSearchReveal) && next?.workspace === true) next = undefined;
+    }
     return next;
   },
 });

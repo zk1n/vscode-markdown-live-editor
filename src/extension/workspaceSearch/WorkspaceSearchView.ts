@@ -33,6 +33,32 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
   private opening: AbortController | undefined;
   private wantsFocus: "search" | "preview" | undefined;
   private previewInFlight: AbortController | undefined;
+  private readonly highlightType = vscode.window.createTextEditorDecorationType({
+    backgroundColor: new vscode.ThemeColor("editor.findMatchHighlightBackground"),
+    borderColor: new vscode.ThemeColor("editor.findMatchHighlightBorder"),
+    borderWidth: "1px",
+  });
+  private readonly sourceHighlights = new Set<vscode.TextEditor>();
+  private readonly changes = vscode.workspace.onDidChangeTextDocument(
+    ({ document, contentChanges }) => {
+      if (contentChanges.length === 0) return;
+      for (const editor of this.sourceHighlights) {
+        if (editor.document !== document) continue;
+        editor.setDecorations(this.highlightType, []);
+        this.sourceHighlights.delete(editor);
+      }
+    },
+  );
+  private readonly visibleSources = vscode.window.onDidChangeVisibleTextEditors((editors) => {
+    const visible = new Set(editors);
+    for (const editor of this.sourceHighlights) {
+      if (visible.has(editor)) continue;
+      editor.setDecorations(this.highlightType, []);
+      this.sourceHighlights.delete(editor);
+    }
+    for (const editor of editors) this.highlightDocument(editor.document);
+  });
+  private readonly visibleLive: vscode.Disposable;
   private readonly replacePreview: WorkspaceReplacePreview;
   private readonly worker: string;
   private readonly binary: string;
@@ -43,6 +69,9 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
   ) {
     this.worker = vscode.Uri.joinPath(extensionUri, "dist", "workspace-match.cjs").fsPath;
     this.replacePreview = new WorkspaceReplacePreview(this.worker);
+    this.visibleLive = this.native.onDidShowWorkspaceEditor((document) => {
+      this.highlightDocument(document);
+    });
     this.binary = vscode.Uri.joinPath(
       extensionUri,
       "dist",
@@ -66,7 +95,23 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
     const listener = view.webview.onDidReceiveMessage((value: unknown) => {
       if (this.view === view) void this.receive(value);
     });
+    const folders = vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      if (this.view !== view) return;
+      if (this.active && !this.active.query.openOnly) this.stop();
+      this.post({ kind: "scope", hasWorkspace: hasSearchWorkspace(), rootsChanged: true });
+    });
+    const visibility = view.onDidChangeVisibility(() => {
+      if (this.view !== view || !this.active) return;
+      if (view.visible) {
+        for (const file of this.active.files) this.highlightVisibleFile(this.active, file);
+      } else {
+        this.opening?.abort();
+        this.clearHighlights();
+      }
+    });
     view.onDidDispose(() => {
+      visibility.dispose();
+      folders.dispose();
       listener.dispose();
       if (this.view === view) {
         this.view = undefined;
@@ -79,6 +124,10 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
   dispose(): void {
     this.replacePreview.dispose();
     this.stop();
+    this.changes.dispose();
+    this.visibleSources.dispose();
+    this.visibleLive.dispose();
+    this.highlightType.dispose();
     this.view = undefined;
   }
 
@@ -97,14 +146,24 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
     this.opening = undefined;
     this.previewInFlight?.abort();
     this.previewInFlight = undefined;
-    this.active?.abort.abort();
+    if (this.active) {
+      this.active.abort.abort();
+      this.clearHighlights();
+    }
     this.active = undefined;
+  }
+
+  private clearHighlights(): void {
+    this.native.clearWorkspaceHighlights();
+    for (const editor of this.sourceHighlights) editor.setDecorations(this.highlightType, []);
+    this.sourceHighlights.clear();
   }
 
   private async receive(value: unknown): Promise<void> {
     if (typeof value !== "object" || value === null || !("kind" in value)) return;
     if (value.kind === "ready") {
       this.ready = true;
+      this.post({ kind: "scope", hasWorkspace: hasSearchWorkspace() });
       this.focusInput();
       return;
     }
@@ -262,7 +321,7 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
       return;
     }
     if (value.kind !== "query" || !("id" in value) || typeof value.id !== "number") return;
-    const query = decodeQuery(value);
+    const query = decodeQuery(value, hasSearchWorkspace());
     if (query === undefined || !Number.isSafeInteger(value.id)) return;
     this.stop();
     if (!query.search) return;
@@ -298,6 +357,7 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
         (file) => {
           if (this.active !== active) return;
           const index = active.files.push(file) - 1;
+          this.highlightVisibleFile(active, file);
           this.post({ kind: "file", id: active.id, index, label: file.label, hits: file.hits });
         },
       );
@@ -320,6 +380,47 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
       if (this.active === active)
         this.post({ kind: "error", id: active.id, message: t("Workspace search did not finish.") });
     }
+  }
+
+  private sourceMatches(editor: vscode.TextEditor, file: SearchFileResult): void {
+    editor.setDecorations(
+      this.highlightType,
+      file.hits
+        .filter((hit) => hit.from < hit.to)
+        .map((hit) => new vscode.Range(hit.startLine, hit.startColumn, hit.endLine, hit.endColumn)),
+    );
+    this.sourceHighlights.add(editor);
+  }
+
+  private highlightDocument(document: vscode.TextDocument): void {
+    const state = this.active;
+    if (!state || !this.view?.visible) return;
+    const uri = document.uri.toString();
+    const file = state.files.find((entry) => entry.uri.toString() === uri);
+    if (file) this.highlightVisibleFile(state, file);
+  }
+
+  // The worker emits CodeMirror LF/UTF-16 offsets (not ripgrep or VS Code CRLF offsets).
+  private highlightVisibleFile(state: ActiveSearch, file: SearchFileResult): void {
+    if (this.view?.visible === false) return;
+    const uri = file.uri.toString();
+    const source = vscode.window.visibleTextEditors.filter(
+      (editor) => editor.document.uri.toString() === uri,
+    );
+    const document =
+      source[0]?.document ??
+      vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri);
+    if (!document || (source.length === 0 && !this.native.hasVisibleWorkspaceEditor(document)))
+      return;
+    const text = boundedDocumentText(document);
+    if (text === undefined || sourceFingerprint(text) !== file.fingerprint) return;
+    for (const editor of source) this.sourceMatches(editor, file);
+    this.native.showWorkspaceHighlights(
+      document,
+      document.version,
+      file.hits.map(({ from, to }) => ({ from, to })),
+      state.abort.signal,
+    );
   }
 
   private async openResult(state: ActiveSearch, index: number, ordinal: number): Promise<void> {
@@ -362,8 +463,20 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
         original.endColumn,
       );
       if (document.languageId === "markdown")
-        await this.native.revealWorkspaceMatch(document, selection, version, opening.signal);
-      else await vscode.window.showTextDocument(document, { selection, preserveFocus: false });
+        await this.native.revealWorkspaceMatch(
+          document,
+          selection,
+          version,
+          opening.signal,
+          file.hits.map(({ from, to }) => ({ from, to })),
+        );
+      else {
+        const editor = await vscode.window.showTextDocument(document, {
+          selection,
+          preserveFocus: false,
+        });
+        if (stillCurrent() && document.version === version) this.sourceMatches(editor, file);
+      }
     } catch {
       if (stillCurrent())
         vscode.window.setStatusBarMessage(t("Could not open the search result."), 4000);
@@ -390,55 +503,92 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
       '<link rel="stylesheet" href="' +
       css.toString() +
       '"></head><body><main>' +
-      '<form id="form"><label for="query">' +
-      label("Search workspace") +
-      "</label>" +
-      '<textarea id="query" rows="2" maxlength="10000" spellcheck="false"></textarea>' +
-      '<div class="toolbar">' +
-      '<button type="button" id="case" aria-pressed="false" aria-label="' +
+      '<form id="form" data-has-workspace="' +
+      String(hasSearchWorkspace()) +
+      '">' +
+      '<div class="query-row"><button type="button" id="toggle-replace" class="icon chevron" ' +
+      'aria-controls="replace-section" aria-expanded="false" aria-label="' +
+      label("Replace") +
+      '" title="' +
+      label("Replace") +
+      '"></button>' +
+      '<div class="query-input"><textarea id="query" rows="1" maxlength="10000" spellcheck="false" ' +
+      'aria-label="' +
+      label("Search") +
+      '" placeholder="' +
+      label("Search") +
+      '"></textarea>' +
+      '<div class="query-options">' +
+      '<button type="button" class="icon" id="case" aria-pressed="false" aria-label="' +
+      label("Match Case") +
+      '" title="' +
       label("Match Case") +
       '">Aa</button>' +
-      '<button type="button" id="word" aria-pressed="false" aria-label="' +
+      '<button type="button" class="icon" id="word" aria-pressed="false" aria-label="' +
       label("Match Whole Word") +
-      '">ab</button>' +
-      '<button type="button" id="regex" aria-pressed="false" aria-label="' +
+      '" title="' +
+      label("Match Whole Word") +
+      '"><u>ab</u></button>' +
+      '<button type="button" class="icon" id="regex" aria-pressed="false" aria-label="' +
+      label("Use Regular Expression") +
+      '" title="' +
       label("Use Regular Expression") +
       '">.*</button>' +
-      '<button type="submit">' +
-      label("Search") +
-      "</button>" +
-      '<button type="button" id="clear">' +
-      label("Clear") +
-      "</button></div>" +
-      '<details class="scope"><summary>' +
-      label("Search scope") +
-      "</summary>" +
-      '<label for="include">' +
-      label("Files to include") +
-      '</label><input id="include" maxlength="1024" type="text">' +
-      '<label for="exclude">' +
-      label("Files to exclude") +
-      '</label><input id="exclude" maxlength="1024" type="text">' +
-      "</details>" +
-      '<label class="option"><input id="ignore" type="checkbox" checked> ' +
-      label("Use exclusions and ignore files") +
-      "</label>" +
-      '<label class="option"><input id="openOnly" type="checkbox"> ' +
-      label("Search only open editors") +
-      "</label></form>" +
-      '<details class="scope" id="replace-section"><summary>' +
+      "</div></div></div>" +
+      '<details id="replace-section"><summary hidden>' +
       label("Replace") +
       "</summary>" +
-      '<label for="replacement">' +
-      label("Replace with") +
-      "</label>" +
-      '<input id="replacement" maxlength="10000" type="text" spellcheck="false">' +
-      '<label class="option"><input id="preserve" type="checkbox"> ' +
+      '<div class="replace-row"><div class="replace-input"><input id="replacement" maxlength="10000" ' +
+      'type="text" spellcheck="false" aria-label="' +
+      label("Replace") +
+      '" placeholder="' +
+      label("Replace") +
+      '"><label class="preserve" title="' +
       label("Preserve Case") +
-      "</label>" +
-      '<button type="button" id="replace-all" disabled>' +
+      '"><input id="preserve" type="checkbox" aria-label="' +
+      label("Preserve Case") +
+      '"><span aria-hidden="true">AB</span></label></div>' +
+      '<button type="button" class="icon" id="replace-all" disabled title="' +
       label("Replace All") +
-      "</button></details>" +
+      '" aria-label="' +
+      label("Replace All") +
+      '">⇉</button></div></details>' +
+      '<div class="scope-row"><select id="scope-select" aria-label="' +
+      label("Search scope") +
+      '">' +
+      '<option value="workspace"' +
+      (hasSearchWorkspace() ? "" : " disabled") +
+      ">" +
+      label("Workspace") +
+      '</option><option value="open"' +
+      (hasSearchWorkspace() ? "" : " selected") +
+      ">" +
+      label("Open Editors") +
+      "</option></select>" +
+      '<button type="submit" class="icon" title="' +
+      label("Refresh Search") +
+      '" aria-label="' +
+      label("Refresh Search") +
+      '">↻</button>' +
+      '<button type="button" id="clear" class="icon" title="' +
+      label("Clear") +
+      '" aria-label="' +
+      label("Clear") +
+      '">×</button><button type="button" id="toggle-details" class="icon" aria-controls="details" ' +
+      'aria-expanded="false" title="' +
+      label("Search Details") +
+      '" aria-label="' +
+      label("Search Details") +
+      '">…</button></div>' +
+      '<div id="details" hidden><label for="include">' +
+      label("Files to include") +
+      '</label><input id="include" maxlength="1024" type="text" placeholder="**/*.md">' +
+      '<label for="exclude">' +
+      label("Files to exclude") +
+      '</label><input id="exclude" maxlength="1024" type="text" placeholder="**/node_modules">' +
+      '<label class="option"><input id="ignore" type="checkbox" checked> ' +
+      label("Use exclusions and ignore files") +
+      "</label></div></form>" +
       '<p id="status" role="status" data-preview="' +
       label("Preview replacements in this file") +
       '" data-replace-file="' +
@@ -460,7 +610,11 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
   }
 }
 
-function decodeQuery(value: object): WorkspaceQuery | undefined {
+function hasSearchWorkspace(): boolean {
+  return (vscode.workspace.workspaceFolders?.length ?? 0) > 0;
+}
+
+function decodeQuery(value: object, hasWorkspace: boolean): WorkspaceQuery | undefined {
   if (!("search" in value) || typeof value.search !== "string" || value.search.length > 10_000)
     return;
   return {
@@ -473,7 +627,7 @@ function decodeQuery(value: object): WorkspaceQuery | undefined {
     wholeWord: "wholeWord" in value && value.wholeWord === true,
     regexp: "regexp" in value && value.regexp === true,
     useIgnore: !("useIgnore" in value) || value.useIgnore !== false,
-    openOnly: "openOnly" in value && value.openOnly === true,
+    openOnly: !hasWorkspace || ("openOnly" in value && value.openOnly === true),
   };
 }
 

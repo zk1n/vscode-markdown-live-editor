@@ -1,4 +1,4 @@
-import { revealSearchMatch } from "./livePreview/searchReveal.js";
+import { clearWorkspaceSearchReveal, revealSearchMatch } from "./livePreview/searchReveal.js";
 import { markdown } from "@codemirror/lang-markdown";
 import { indentUnit } from "@codemirror/language";
 import { cursorDocEnd, cursorDocStart, selectDocEnd, selectDocStart } from "@codemirror/commands";
@@ -76,7 +76,7 @@ import {
   refreshImages,
   type ImageActions,
 } from "./livePreview/imageEditing.js";
-import { createFloatingSearch } from "./search/floatingSearch.js";
+import { setWorkspaceSearchHighlights, createFloatingSearch } from "./search/floatingSearch.js";
 import { linkPreview } from "./livePreview/linkPreview.js";
 import type {
   NativeSearchRequest,
@@ -168,6 +168,7 @@ import { minimap } from "./minimap.js";
 class MarkdownWebviewController {
   private readonly editable = new Compartment();
   private workspaceReplaceToken: string | undefined;
+  private pendingWorkspaceHighlights: { version: number; ranges: unknown } | undefined;
   private workspaceUnlockVersion: number | undefined;
   private workspaceReplaceTimeout: ReturnType<typeof setTimeout> | undefined;
   private readonly tabSizeConfiguration = new Compartment();
@@ -552,6 +553,23 @@ class MarkdownWebviewController {
         this.reportEditorState();
         return;
       }
+      if (value["kind"] === "workspace-search-highlights-clear") {
+        this.pendingWorkspaceHighlights = undefined;
+        this.view.dispatch({
+          effects: [setWorkspaceSearchHighlights.of([]), clearWorkspaceSearchReveal.of(null)],
+        });
+        return;
+      }
+      if (value["kind"] === "workspace-search-highlights") {
+        if (value["documentVersion"] === this.documentVersion) {
+          this.pendingWorkspaceHighlights = {
+            version: this.documentVersion,
+            ranges: value["ranges"],
+          };
+          this.applyPendingWorkspaceHighlights();
+        }
+        return;
+      }
       if (value["kind"] === "workspace-search-reveal") {
         const { anchor, head, documentVersion } = value;
         if (
@@ -570,9 +588,15 @@ class MarkdownWebviewController {
           anchor <= head &&
           head <= this.view.state.doc.length
         ) {
+          this.pendingWorkspaceHighlights = undefined;
           this.view.dispatch({
             selection: { anchor, head },
-            effects: revealSearchMatch.of({ from: anchor, to: head }),
+            effects: [
+              revealSearchMatch.of({ from: anchor, to: head, workspace: true }),
+              setWorkspaceSearchHighlights.of(
+                workspaceHighlightRanges(value["ranges"], this.view.state.doc.length) ?? [],
+              ),
+            ],
             scrollIntoView: true,
           });
           this.view.focus();
@@ -988,6 +1012,27 @@ class MarkdownWebviewController {
     };
   }
 
+  private applyPendingWorkspaceHighlights(): void {
+    const pending = this.pendingWorkspaceHighlights;
+    if (!pending || this.disposed) return;
+    if (pending.version !== this.documentVersion) {
+      this.pendingWorkspaceHighlights = undefined;
+      return;
+    }
+    if (
+      !this.isSourceReady() ||
+      this.composition.isActive ||
+      this.view.composing ||
+      this.view.compositionStarted ||
+      this.pendingEdits.hasPending ||
+      this.pendingEdits.hasInFlight
+    )
+      return;
+    this.pendingWorkspaceHighlights = undefined;
+    const ranges = workspaceHighlightRanges(pending.ranges, this.view.state.doc.length);
+    if (ranges) this.view.dispatch({ effects: setWorkspaceSearchHighlights.of(ranges) });
+  }
+
   private reportEditorState(): void {
     if (this.disposed) {
       return;
@@ -1017,6 +1062,10 @@ class MarkdownWebviewController {
       indentSize: this.indentSize,
     });
     this.reportSequence += 1;
+    if (this.pendingWorkspaceHighlights)
+      queueMicrotask(() => {
+        this.applyPendingWorkspaceHighlights();
+      });
     // Wait for the current synchronous update/ACK handler to finish changing
     // its queue state. Readiness is an explicit predicate, never a delay.
     if (this.synchronizedActions.length > 0)
@@ -2423,3 +2472,29 @@ vscodeApi.postMessage({
   sessionId: bootstrap.sessionId,
   controllerId,
 });
+
+function workspaceHighlightRanges(
+  value: unknown,
+  length: number,
+): { from: number; to: number }[] | undefined {
+  if (!Array.isArray(value) || value.length > 20_000) return;
+  const ranges: { from: number; to: number }[] = [];
+  for (const item of value as readonly unknown[]) {
+    if (
+      typeof item !== "object" ||
+      item === null ||
+      !("from" in item) ||
+      !("to" in item) ||
+      typeof item.from !== "number" ||
+      typeof item.to !== "number" ||
+      !Number.isSafeInteger(item.from) ||
+      !Number.isSafeInteger(item.to) ||
+      item.from < 0 ||
+      item.to < item.from ||
+      item.to > length
+    )
+      return;
+    ranges.push({ from: item.from, to: item.to });
+  }
+  return ranges;
+}
