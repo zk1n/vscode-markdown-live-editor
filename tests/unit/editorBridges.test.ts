@@ -40,7 +40,24 @@ const fake = vi.hoisted(() => {
     saveAs: vi.fn(() => Promise.resolve(state.saveResult)),
     openTextDocument: vi.fn(() => Promise.resolve(state.saved)),
   };
-  return { Position, Selection, state, commands, window, workspace };
+  class EventEmitter<T> {
+    private readonly listeners = new Set<(value: T) => void>();
+    public readonly event = (listener: (value: T) => void): VSCode.Disposable => {
+      this.listeners.add(listener);
+      return {
+        dispose: () => {
+          this.listeners.delete(listener);
+        },
+      };
+    };
+    public fire(value: T): void {
+      for (const listener of this.listeners) listener(value);
+    }
+    public dispose(): void {
+      this.listeners.clear();
+    }
+  }
+  return { Position, Selection, EventEmitter, state, commands, window, workspace };
 });
 vi.mock("vscode", () => ({ ...fake, ViewColumn: { One: 1, Active: -1 } }));
 import {
@@ -69,6 +86,7 @@ function panel(): {
   const reveal = vi.fn();
   const value = {
     active: true,
+    visible: true,
     viewColumn: 1,
     webview: { postMessage },
     reveal,

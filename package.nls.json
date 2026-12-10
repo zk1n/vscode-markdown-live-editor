@@ -40,7 +40,7 @@
   "command.table-align-right": "Markdown Live Editor: Align Table Right",
   "command.table-source": "Markdown Live Editor: Toggle Table Source",
   "command.image-source": "Markdown Live Editor: Edit Image Source",
-  "workspaceSearch.title": "Workspace Search",
-  "workspaceSearch.command": "Markdown Live Editor: Search Workspace",
+  "workspaceSearch.title": "Search",
+  "workspaceSearch.command": "Markdown Live Editor: Search",
   "workspaceSearch.previewCommand": "Markdown Live Editor: Workspace Replace Preview"
 }

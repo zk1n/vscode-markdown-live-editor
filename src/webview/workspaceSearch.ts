@@ -5,7 +5,9 @@ interface FormState {
   readonly include: string;
   readonly exclude: string;
   readonly noIgnore: boolean;
-  readonly openOnly: boolean;
+  readonly scopePreference?: "open" | "workspace";
+  readonly openOnly?: boolean; // Legacy persisted setting.
+  readonly replaceOpen?: boolean;
   readonly pressed: readonly string[];
 }
 
@@ -29,7 +31,19 @@ const more = required("#more", HTMLButtonElement);
 const ignore = required("#ignore", HTMLInputElement);
 const include = required("#include", HTMLInputElement);
 const exclude = required("#exclude", HTMLInputElement);
-const openOnly = required("#openOnly", HTMLInputElement);
+const scope = required("#scope-select", HTMLSelectElement);
+const form = required("#form", HTMLFormElement);
+const replaceToggle = required("#toggle-replace", HTMLButtonElement);
+const detailsToggle = required("#toggle-details", HTMLButtonElement);
+const details = required("#details", HTMLDivElement);
+let hasWorkspace = form.dataset["hasWorkspace"] === "true";
+let scopePreference: FormState["scopePreference"];
+
+function setScope(): void {
+  const workspace = scope.options[0];
+  if (workspace) workspace.disabled = !hasWorkspace;
+  scope.value = hasWorkspace && scopePreference !== "open" ? "workspace" : "open";
+}
 const replacePane = required("#replace-section", HTMLDetailsElement);
 const replacement = required("#replacement", HTMLInputElement);
 const preserve = required("#preserve", HTMLInputElement);
@@ -46,6 +60,7 @@ interface FileMessage {
 
 type HostMessage =
   | FileMessage
+  | { readonly kind: "scope"; readonly hasWorkspace: boolean; readonly rootsChanged?: true }
   | { readonly kind: "focus"; readonly mode: "search" | "preview" }
   | {
       readonly kind: "done";
@@ -124,7 +139,19 @@ function appendMore(): void {
       state.element = document.createElement("details");
       state.element.open = true;
       const summary = document.createElement("summary");
-      summary.textContent = file.label + " (" + String(file.hits.length) + ")";
+      summary.className = "file-summary";
+      const path = file.label.replaceAll("\\", "/");
+      const slash = path.lastIndexOf("/");
+      const name = document.createElement("span");
+      name.className = "filename";
+      name.textContent = path.slice(slash + 1);
+      const parent = document.createElement("span");
+      parent.className = "file-path";
+      parent.textContent = slash < 0 ? "" : path.slice(0, slash);
+      const count = document.createElement("span");
+      count.className = "count";
+      count.textContent = String(file.hits.length);
+      summary.append(name, parent, count);
       summary.title = file.label;
       state.element.append(summary);
       const previewButton = document.createElement("button");
@@ -140,7 +167,10 @@ function appendMore(): void {
           preserveCase: preserve.checked,
         });
       });
-      state.element.append(previewButton, replacementButton("file", file.index));
+      const actions = document.createElement("div");
+      actions.className = "file-actions";
+      actions.append(previewButton, replacementButton("file", file.index));
+      state.element.append(actions);
       results.append(state.element);
     }
     const fragment = document.createDocumentFragment();
@@ -165,6 +195,8 @@ function appendMore(): void {
       preview.append(hit.preview.slice(0, begin), mark, hit.preview.slice(end));
       button.append(line, preview);
       button.addEventListener("click", () => {
+        results.querySelector(".match[aria-current]")?.removeAttribute("aria-current");
+        button.setAttribute("aria-current", "true");
         api.postMessage({ kind: "open", id: file.id, file: file.index, hit: ordinal });
       });
       const row = document.createElement("div");
@@ -198,7 +230,7 @@ function run(): void {
     wholeWord: pressed("word"),
     regexp: pressed("regex"),
     useIgnore: ignore.checked,
-    openOnly: openOnly.checked,
+    openOnly: scope.value === "open",
   });
 }
 
@@ -221,6 +253,9 @@ function reset(): void {
 }
 
 function schedule(): void {
+  detailsToggle.dataset["active"] = String(
+    Boolean(include.value.trim() || exclude.value.trim() || !ignore.checked),
+  );
   reset();
   if (!composing) saveForm();
   if (query.value && !composing) timer = setTimeout(run, 220);
@@ -249,7 +284,20 @@ for (const button of toggles)
 include.addEventListener("input", schedule);
 exclude.addEventListener("input", schedule);
 ignore.addEventListener("change", schedule);
-openOnly.addEventListener("change", schedule);
+scope.addEventListener("change", () => {
+  if (!hasWorkspace) return;
+  scopePreference = scope.value === "open" ? "open" : "workspace";
+  schedule();
+});
+replaceToggle.addEventListener("click", () => {
+  setReplaceOpen(!replacePane.open);
+  saveForm();
+  if (replacePane.open) replacement.focus();
+});
+detailsToggle.addEventListener("click", () => {
+  details.hidden = !details.hidden;
+  detailsToggle.setAttribute("aria-expanded", String(!details.hidden));
+});
 document.querySelector("#form")?.addEventListener("submit", (event) => {
   event.preventDefault();
   reset();
@@ -266,11 +314,17 @@ more.addEventListener("click", () => {
   appendMore();
 });
 window.addEventListener("message", ({ data }: MessageEvent<HostMessage>) => {
-  if (data.kind === "focus") {
-    if (data.mode === "preview") {
-      replacePane.open = true;
-      document.body.classList.add("show-replace");
-    }
+  if (data.kind === "scope") {
+    const previous = scope.value;
+    hasWorkspace = data.hasWorkspace;
+    setScope();
+    if (
+      query.value &&
+      (previous !== scope.value || (data.rootsChanged && scope.value === "workspace"))
+    )
+      schedule();
+  } else if (data.kind === "focus") {
+    if (data.mode === "preview") setReplaceOpen(true);
     query.focus();
     query.select();
   } else if (data.id === requestId) {
@@ -297,6 +351,9 @@ window.addEventListener("message", ({ data }: MessageEvent<HostMessage>) => {
 replaceAll?.addEventListener("click", () => {
   requestReplace("all");
 });
+replacement.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.isComposing && !replacementComposing) event.preventDefault();
+});
 replacement.addEventListener("compositionstart", () => {
   replacementComposing = true;
   updateReplacementControls();
@@ -305,9 +362,15 @@ replacement.addEventListener("compositionend", () => {
   replacementComposing = false;
   updateReplacementControls();
 });
-replacePane.addEventListener("toggle", () => {
+function syncReplaceState(): void {
   document.body.classList.toggle("show-replace", replacePane.open);
-});
+  replaceToggle.setAttribute("aria-expanded", String(replacePane.open));
+}
+function setReplaceOpen(open: boolean): void {
+  replacePane.open = open;
+  syncReplaceState();
+}
+replacePane.addEventListener("toggle", syncReplaceState);
 for (const control of [replacement, preserve])
   control.addEventListener("input", () => {
     api.postMessage({ kind: "cancel-preview" });
@@ -318,7 +381,8 @@ function saveForm(): void {
     include: include.value,
     exclude: exclude.value,
     noIgnore: !ignore.checked,
-    openOnly: openOnly.checked,
+    replaceOpen: replacePane.open,
+    ...(scopePreference === undefined ? {} : { scopePreference }),
     pressed: toggles
       .filter((button) => button.getAttribute("aria-pressed") === "true")
       .map((button) => button.id),
@@ -359,9 +423,13 @@ if (restored) {
   include.value = restored.include;
   exclude.value = restored.exclude;
   ignore.checked = !restored.noIgnore;
-  openOnly.checked = restored.openOnly;
+  if (restored.replaceOpen) setReplaceOpen(true);
+  if (restored.scopePreference === "open" || restored.scopePreference === "workspace")
+    scopePreference = restored.scopePreference;
+  else if (restored.openOnly === true) scopePreference = "open";
   for (const button of toggles)
     button.setAttribute("aria-pressed", String(restored.pressed.includes(button.id)));
 }
+setScope();
 api.postMessage({ kind: "ready" });
 if (restored?.search) schedule();
