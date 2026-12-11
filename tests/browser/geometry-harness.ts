@@ -199,7 +199,9 @@ function assertWorkspaceSearchResizeGrip(): void {
   // Chromium renders the native resizer and scrollbar corner apart from the
   // textarea, so a DOM-only test cannot detect a return to its default glyph.
   const host = document.createElement("div");
-  host.style.cssText = "width:288px;position:fixed;left:-500px;top:0;font:13px sans-serif";
+  host.lang = "ja";
+  host.style.cssText =
+    'width:288px;position:fixed;left:-500px;top:0;font:13px "Segoe WPC","Segoe UI",sans-serif';
   const root = host.attachShadow({ mode: "open" });
   const theme = document.createElement("style");
   theme.textContent = __WORKSPACE_SEARCH_CSS__;
@@ -207,6 +209,7 @@ function assertWorkspaceSearchResizeGrip(): void {
   container.className = "query-input";
   const query = document.createElement("textarea");
   query.rows = 1;
+  query.placeholder = "検索";
   const options = document.createElement("div");
   options.className = "query-options";
   options.textContent = "Aa  ab  .*";
@@ -220,8 +223,13 @@ function assertWorkspaceSearchResizeGrip(): void {
     ] as const) {
       host.style.setProperty("--vscode-input-background", paper);
       host.style.setProperty("--vscode-descriptionForeground", ink);
-      for (const overflowing of [false, true]) {
-        query.value = overflowing ? "one\ntwo\nthree\nfour\nfive" : "one";
+      for (const [value, overflowing] of [
+        ["", false],
+        ["日本語", false],
+        ["one", false],
+        ["one\ntwo\nthree\nfour\nfive", true],
+      ] as const) {
+        query.value = value;
         const grip = getComputedStyle(query, "::-webkit-resizer");
         const corner = getComputedStyle(query, "::-webkit-scrollbar-corner");
         if (
