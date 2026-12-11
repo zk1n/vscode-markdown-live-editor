@@ -14,9 +14,8 @@ import {
   ViewPlugin,
   type ViewUpdate,
 } from "@codemirror/view";
-import { structuralBlanks } from "./structuralSpacing.js";
+import { displayedStructuralBlanks } from "./livePreview/compactSpacing.js";
 import { findTables } from "../core/markdown/tableSource.js";
-import { searchReveal } from "./livePreview/searchReveal.js";
 import { editorPreferences } from "./editorPreferences.js";
 
 /** Explicit physical-line selection is source editing, including hidden source rows. */
@@ -34,10 +33,8 @@ function hiddenLines(
   revealed: readonly { from: number; to: number }[],
 ): RangeSet<GutterMarker> {
   const positions = new Set<number>();
-  const match = state.field(searchReveal, false);
   if (state.facet(editorPreferences).compactSpacing)
-    for (const gap of structuralBlanks(state))
-      if (!match || match.to <= gap.from || match.from >= gap.to) positions.add(gap.from + 1);
+    for (const gap of displayedStructuralBlanks(state)) positions.add(gap.from + 1);
   for (const table of findTables(state.doc.toString()))
     if (
       !revealed.some(
