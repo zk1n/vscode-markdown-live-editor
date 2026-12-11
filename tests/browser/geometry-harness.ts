@@ -5,6 +5,8 @@ import { createLivePreviewEngine } from "../../src/webview/livePreview/LivePrevi
 import { runV02Geometry } from "./v02-geometry.js";
 import { runV02Stability } from "./v02-stability.js";
 
+declare const __WORKSPACE_SEARCH_CSS__: string;
+
 interface GeometryLineMetadata {
   readonly block: { readonly bottom: number; readonly height: number; readonly top: number };
   readonly coords: { readonly bottom: number; readonly top: number } | null;
@@ -136,7 +138,7 @@ if (new URLSearchParams(window.location.search).has("manual")) {
 } else run();
 
 async function runGeometryHarness(editor: EditorView): Promise<void> {
-  await assertWorkspaceSearchResizeGrip();
+  assertWorkspaceSearchResizeGrip();
   await animationFrame();
   editor.requestMeasure();
   await animationFrame();
@@ -193,16 +195,14 @@ async function runGeometryHarness(editor: EditorView): Promise<void> {
   });
 }
 
-async function assertWorkspaceSearchResizeGrip(): Promise<void> {
+function assertWorkspaceSearchResizeGrip(): void {
   // Chromium renders the native resizer and scrollbar corner apart from the
   // textarea, so a DOM-only test cannot detect a return to its default glyph.
-  const response = await fetch("/src/webview/workspaceSearch.css");
-  if (!response.ok) throw new Error("Could not load the workspace search styles.");
   const host = document.createElement("div");
-  host.style.cssText = "width:288px;position:fixed;left:-500px;top:0";
+  host.style.cssText = "width:288px;position:fixed;left:-500px;top:0;font:13px sans-serif";
   const root = host.attachShadow({ mode: "open" });
   const theme = document.createElement("style");
-  theme.textContent = await response.text();
+  theme.textContent = __WORKSPACE_SEARCH_CSS__;
   const container = document.createElement("div");
   container.className = "query-input";
   const query = document.createElement("textarea");
