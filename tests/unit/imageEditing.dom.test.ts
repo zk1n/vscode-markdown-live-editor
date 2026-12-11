@@ -587,10 +587,10 @@ describe("image paste and drop", () => {
     const drop = eventWithTransfer("drop", dataTransfer(imageFile()));
 
     view.contentDOM.dispatchEvent(drop);
-    await settle();
-
     expect(drop.defaultPrevented).toBe(true);
-    expect(view.state.doc.toString()).toBe("abcd![image](attachments/image.png)ef");
+    await vi.waitFor(() => {
+      expect(view.state.doc.toString()).toBe("abcd![image](attachments/image.png)ef");
+    });
 
     Object.defineProperty(view, "posAtCoords", { configurable: true, value: (): null => null });
     const noCoordinateDrop = eventWithTransfer("drop", dataTransfer(imageFile("second.png")));

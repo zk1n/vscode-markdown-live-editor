@@ -190,16 +190,26 @@ async function run(): Promise<void> {
     scrollbarStyle.remove();
   }
   const clickedLine = view.state.doc.line(3);
-  const gutterRect = gutter.getBoundingClientRect();
-  const gutterPointer = {
-    bubbles: true,
-    button: 0,
-    pointerId: 1,
-    clientX: gutterRect.left + gutterRect.width / 2,
-    clientY: gutterRect.top + gutterRect.height / 2,
-  };
-  gutter.dispatchEvent(new PointerEvent("pointerdown", gutterPointer));
-  gutter.dispatchEvent(new PointerEvent("pointerup", gutterPointer));
+  // Restoring overflow and applying the initial VS Code style can redraw gutters.
+  // Use a connected row with current geometry, not the pre-scrollbar DOM node.
+  let click: { readonly row: HTMLElement; readonly pointer: PointerEventInit } | undefined;
+  view.requestMeasure();
+  await wait(() => {
+    const row = Array.from(
+      view.dom.querySelectorAll<HTMLElement>(".cm-lineNumbers .cm-gutterElement"),
+    ).find((element) => element.isConnected && element.textContent === "3");
+    if (!row) return false;
+    const bounds = row.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) return false;
+    const clientX = bounds.left + bounds.width / 2;
+    const clientY = bounds.top + bounds.height / 2;
+    if (view.lineBlockAtHeight(clientY - view.documentTop).from !== clickedLine.from) return false;
+    click = { row, pointer: { bubbles: true, button: 0, pointerId: 1, clientX, clientY } };
+    return true;
+  }, "line 3 gutter geometry did not settle");
+  check(click?.row.isConnected, "settled line-number row is no longer connected");
+  click.row.dispatchEvent(new PointerEvent("pointerdown", click.pointer));
+  click.row.dispatchEvent(new PointerEvent("pointerup", click.pointer));
   check(
     view.state.selection.main.from === clickedLine.from &&
       view.state.selection.main.to === clickedLine.to,

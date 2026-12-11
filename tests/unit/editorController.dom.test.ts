@@ -908,11 +908,12 @@ describe("MarkdownWebviewController Live Preview source integrity", () => {
     expect(editMessages()).toHaveLength(1);
   });
 
-  it("preserves a generic markdown source line-boundary matrix for forward and backward line join", async () => {
-    for (const leftFixture of markdownLineJoinLeftLines) {
-      for (const prefix of markdownLineJoinPrefixes) {
+  it.each(markdownLineJoinPrefixes)(
+    "preserves Markdown across forward and backward line joins with a $label prefix",
+    async ({ prefix }) => {
+      for (const leftFixture of markdownLineJoinLeftLines) {
         for (const syntaxFixture of markdownLineJoinFixtures) {
-          const rightLine = `${prefix.prefix}${syntaxFixture.markdown}`;
+          const rightLine = prefix + syntaxFixture.markdown;
           await expectLineBoundaryJoinFixture({
             leftLine: leftFixture.markdown,
             rightLine,
@@ -925,8 +926,8 @@ describe("MarkdownWebviewController Live Preview source integrity", () => {
           });
         }
       }
-    }
-  });
+    },
+  );
 
   it("preserves the join after a marker delete before Backspace", async () => {
     for (const leftFixture of markdownLineJoinLeftLines) {
