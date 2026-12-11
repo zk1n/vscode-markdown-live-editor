@@ -12,9 +12,9 @@ function mountForm(hasWorkspace: boolean): void {
     '<form id="form" data-has-workspace="' +
     String(hasWorkspace) +
     '"><textarea id="query"></textarea>' +
-    '<input id="include"><input id="exclude"><input id="ignore" type="checkbox" checked>' +
+    '<button type="button" id="toggle-replace"></button><button type="button" id="toggle-details"></button><div id="details" hidden>' +
     '<select id="scope-select"><option value="workspace">Workspace</option><option value="open">Open editors</option></select>' +
-    '<button type="button" id="toggle-replace"></button><button type="button" id="toggle-details"></button><div id="details" hidden></div>' +
+    '<input id="include"><input id="exclude"><input id="ignore" type="checkbox" checked></div>' +
     '<button type="button" id="clear"></button><button type="submit">Refresh</button>' +
     '<details id="replace-section"><input id="replacement"><input id="preserve"><button type="button" id="replace-all" disabled></button></details></form>' +
     '<p id="status" data-searching="Searching" data-preview="Preview"></p><div id="results"></div>' +
@@ -46,6 +46,11 @@ it("defers IME queries, suppresses stale results and opens a matching ordinal", 
   expect(first).toMatchObject({ kind: "query", search: "日本", openOnly: true });
   const scope = document.querySelector<HTMLSelectElement>("#scope-select");
   expect(scope?.options[0]?.disabled).toBe(true);
+  const details = document.querySelector<HTMLDivElement>("#details");
+  const detailsButton = document.querySelector<HTMLButtonElement>("#toggle-details");
+  expect(scope?.closest("#details")).toBe(details);
+  expect(details?.hidden).toBe(true);
+  expect(detailsButton?.dataset["active"]).toBe("false");
   const postScope = (hasWorkspace: boolean, rootsChanged = false): void => {
     window.dispatchEvent(
       new MessageEvent("message", { data: { kind: "scope", hasWorkspace, rootsChanged } }),
@@ -61,14 +66,23 @@ it("defers IME queries, suppresses stale results and opens a matching ordinal", 
   expect(post.mock.calls.at(-1)?.[0]).toMatchObject({ kind: "query", openOnly: false });
   expect(post.mock.calls.at(-1)?.[0]?.["id"]).not.toBe(previousQuery?.["id"]);
   if (!scope) throw new Error("Missing scope");
+  detailsButton?.click();
+  expect(details?.hidden).toBe(false);
+  expect(detailsButton?.getAttribute("aria-expanded")).toBe("true");
   scope.value = "open";
   scope.dispatchEvent(new Event("change"));
+  detailsButton?.click();
+  expect(details?.hidden).toBe(true);
+  expect(detailsButton?.getAttribute("aria-expanded")).toBe("false");
+  expect(detailsButton?.dataset["active"]).toBe("true");
   postScope(false);
+  expect(detailsButton?.dataset["active"]).toBe("false");
   postScope(true);
+  expect(detailsButton?.dataset["active"]).toBe("true");
   await vi.advanceTimersByTimeAsync(300);
   expect(scope.value).toBe("open");
   expect(post.mock.calls.at(-1)?.[0]).toMatchObject({ kind: "query", openOnly: true });
-  expect(save).toHaveBeenCalledWith(expect.objectContaining({ search: "日本" }));
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ scopePreference: "open" }));
 
   input.value = "日本語";
   input.dispatchEvent(new Event("input"));
