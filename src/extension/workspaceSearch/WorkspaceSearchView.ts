@@ -291,9 +291,17 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
             : result.outcome === "rejected"
               ? t("Replace was not applied. Search again and retry.")
               : t("Replace could not be verified. Inspect the files before retrying.");
+        const detail = result.liveUnavailable
+          ? " " + t("Show the skipped Live Editor files and finish any input before retrying.")
+          : "";
         if (this.active === state)
-          this.post({ kind: "replace-result", id: state.id, message, refresh: true });
-        else vscode.window.setStatusBarMessage(message, 5000);
+          this.post({
+            kind: "replace-result",
+            id: state.id,
+            message: message + detail,
+            refresh: true,
+          });
+        else vscode.window.setStatusBarMessage(message + detail, 5000);
       } catch {
         if (!state.abort.signal.aborted && this.active === state)
           this.post({

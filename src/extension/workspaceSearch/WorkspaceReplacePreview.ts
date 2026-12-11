@@ -82,7 +82,8 @@ export class WorkspaceReplacePreview
         before,
         after,
         vscode.l10n.t("{0}: Replace Preview", name),
-        { preview: true },
+        // A preview must not hide the Live controller that approves the write.
+        { preview: true, viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
       );
       return true;
     } finally {

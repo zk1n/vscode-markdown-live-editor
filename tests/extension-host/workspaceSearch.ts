@@ -105,8 +105,19 @@ export async function verifyWorkspaceSearch(
         new AbortController().signal,
       );
       assert.equal(shown, true);
-      const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+      const tab = vscode.window.tabGroups.all
+        .flatMap((group) => group.tabs)
+        .find(
+          ({ input }) =>
+            input instanceof vscode.TabInputTextDiff &&
+            input.modified.scheme === "live-workspace-search-preview-test",
+        );
       assert.ok(tab?.input instanceof vscode.TabInputTextDiff);
+      assert.notEqual(
+        tab.group,
+        vscode.window.tabGroups.activeTabGroup,
+        "Preview keeps original focused",
+      );
       const left = await vscode.workspace.openTextDocument(tab.input.original);
       const right = await vscode.workspace.openTextDocument(tab.input.modified);
       assert.equal(left.getText(), "needle no match on disk");

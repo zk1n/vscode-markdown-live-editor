@@ -125,6 +125,7 @@ function replacementButton(scope: "file" | "hit", file: number, hit?: number): H
   button.className = "preview apply-replace";
   button.textContent = status.dataset[scope === "file" ? "replaceFile" : "replaceHit"] ?? "";
   button.addEventListener("click", () => {
+    button.focus({ preventScroll: true });
     requestReplace(scope, file, hit);
   });
   return button;
@@ -349,6 +350,7 @@ window.addEventListener("message", ({ data }: MessageEvent<HostMessage>) => {
   }
 });
 replaceAll?.addEventListener("click", () => {
+  replaceAll.focus({ preventScroll: true });
   requestReplace("all");
 });
 replacement.addEventListener("keydown", (event) => {

@@ -33,6 +33,7 @@ interface PlannedFile {
 export interface WorkspaceReplaceResult {
   readonly applied: number;
   readonly skipped: number;
+  readonly liveUnavailable?: number;
   readonly outcome: "ok" | "rejected" | "uncertain";
 }
 
@@ -86,11 +87,17 @@ export async function replaceWorkspaceMatches(
   const seen = new Set<string>();
   const leases = new Map<string, ReplacementLease>();
   let skipped = 0;
+  let liveUnavailable = 0;
   let size = 0;
   const result = (
     outcome: WorkspaceReplaceResult["outcome"],
     applied = 0,
-  ): WorkspaceReplaceResult => ({ outcome, applied, skipped });
+  ): WorkspaceReplaceResult => ({
+    outcome,
+    applied,
+    skipped,
+    ...(liveUnavailable ? { liveUnavailable } : {}),
+  });
   const physicalPath = ({ uri, realRoots }: SearchFileResult): Promise<string | undefined> =>
     query.openOnly ? realpath(uri.fsPath) : resolveWorkspaceFile(uri.fsPath, realRoots);
   try {
@@ -280,6 +287,7 @@ export async function replaceWorkspaceMatches(
     }
     for (const [uri, plan] of edits) {
       if (!plan.guarded() || (plan.requiresLease && leases.get(uri)?.valid() !== true)) {
+        if (plan.guarded() && plan.requiresLease) liveUnavailable++;
         edits.delete(uri);
         skipped++;
         continue;

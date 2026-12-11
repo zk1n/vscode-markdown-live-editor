@@ -133,6 +133,7 @@ it("defers IME queries, suppresses stale results and opens a matching ordinal", 
   expect(all?.disabled).toBe(true);
   expect(button?.disabled).toBe(false);
   button?.click();
+  expect(document.activeElement).toBe(button);
   expect(post).toHaveBeenLastCalledWith(
     expect.objectContaining({
       kind: "replace",
