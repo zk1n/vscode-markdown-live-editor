@@ -2,7 +2,8 @@ import * as vscode from "vscode";
 import { randomUUID } from "node:crypto";
 
 import {
-  decodeDiagnosticMode,
+  resolveExtensionDiagnosticMode,
+  type DiagnosticMode,
   recordsDiagnosticTrace,
 } from "../core/diagnostics/diagnosticMode.js";
 import { BoundedDiagnosticLog } from "../core/diagnostics/diagnosticLog.js";
@@ -10,7 +11,9 @@ import { textFingerprint } from "../core/diagnostics/textFingerprint.js";
 import { PROJECT_IDENTITY } from "../core/projectIdentity.js";
 import { DocumentSyncCoordinator } from "../core/sync/documentSyncCoordinator.js";
 import { PROTOCOL_VERSION } from "../protocol/messages.js";
+import type { RichCommand } from "../protocol/richMessages.js";
 import { MarkdownEditorProvider } from "./editor/MarkdownEditorProvider.js";
+import { NativeSearchBridge } from "./editor/NativeSearchBridge.js";
 import {
   MarkdownEditorSessionRegistry,
   type ActiveStatusSession,
@@ -24,6 +27,12 @@ import {
   MarkdownOutlineTreeItem,
   MarkdownOutlineTreeProvider,
 } from "./outline/MarkdownOutlineTreeProvider.js";
+import {
+  WORKSPACE_PREVIEW_COMMAND,
+  WORKSPACE_SEARCH_COMMAND,
+  WORKSPACE_SEARCH_VIEW,
+  WorkspaceSearchView,
+} from "./workspaceSearch/WorkspaceSearchView.js";
 import { VscodeDocumentPort } from "./sync/VscodeDocumentPort.js";
 import {
   MarkdownEditorStatusBarManager,
@@ -38,16 +47,20 @@ const MARKDOWN_EDITOR_VIEW_TYPE = "vscodeMarkdownLiveEditor.editor";
 const OPEN_MARKDOWN_SETTINGS = "Open Markdown Settings";
 
 export function activate(context: vscode.ExtensionContext): void {
-  const diagnosticMode = decodeDiagnosticMode(
-    vscode.workspace
-      .getConfiguration("vscodeMarkdownLiveEditor")
-      .get<unknown>("developmentDiagnosticMode"),
+  const diagnosticMode = resolveExtensionDiagnosticMode(
+    context.extensionMode === vscode.ExtensionMode.Development,
+    () =>
+      vscode.workspace
+        .getConfiguration("vscodeMarkdownLiveEditor")
+        .get<unknown>("developmentDiagnosticMode"),
   );
   const diagnostics = createDiagnostics(diagnosticMode, context);
   const documentPort = new VscodeDocumentPort(diagnostics);
   const coordinator = new DocumentSyncCoordinator(documentPort, diagnostics);
   const warnedTrailingWhitespaceDocuments = new Set<string>();
   const editorSessions = new MarkdownEditorSessionRegistry();
+  const nativeSearch = new NativeSearchBridge();
+  const workspaceSearch = new WorkspaceSearchView(context.extensionUri, nativeSearch);
   const outlineProvider = new MarkdownOutlineTreeProvider(editorSessions);
   const editorProvider = new MarkdownEditorProvider(coordinator, {
     diagnosticMode,
@@ -56,6 +69,7 @@ export function activate(context: vscode.ExtensionContext): void {
       warnForMarkdownTrailingWhitespace(document, warnedTrailingWhitespaceDocuments);
     },
     sessionRegistry: editorSessions,
+    nativeSearch,
     viewType: MARKDOWN_EDITOR_VIEW_TYPE,
     webviewScriptPath: vscode.Uri.joinPath(context.extensionUri, "dist", "webview.js"),
   });
@@ -107,6 +121,56 @@ export function activate(context: vscode.ExtensionContext): void {
   const redo = vscode.commands.registerCommand("vscodeMarkdownLiveEditor.redo", (): void => {
     postActiveHistoryCommand(editorSessions, "redo");
   });
+  const richCommands = (
+    [
+      "find",
+      "replace",
+      "insert-table",
+      "insert-image",
+      "table-row-add",
+      "table-row-delete",
+      "table-column-add",
+      "table-column-delete",
+      "table-align-left",
+      "table-align-center",
+      "table-align-right",
+      "table-source",
+      "image-source",
+      "return-to-live",
+    ] as const
+  ).map((command: RichCommand) =>
+    vscode.commands.registerCommand(`vscodeMarkdownLiveEditor.${command}`, (context: unknown) => {
+      const active = editorSessions.activeStatusSession;
+      if (active === undefined) return;
+      let contextToken: string | undefined;
+      if (
+        typeof context === "object" &&
+        context !== null &&
+        Reflect.get(context, "markdownContextToken") !== undefined
+      ) {
+        if (
+          Reflect.get(context, "markdownDocumentUri") !== active.handle.documentUri ||
+          Reflect.get(context, "markdownSessionId") !== active.handle.sessionId ||
+          Reflect.get(context, "markdownControllerId") !== active.controllerId ||
+          Reflect.get(context, "markdownDocumentVersion") !== active.editorState.documentVersion
+        )
+          return;
+        const token: unknown = Reflect.get(context, "markdownContextToken");
+        if (typeof token !== "string" || !/^[A-Za-z\d_-]{1,80}$/u.test(token)) return;
+        contextToken = token;
+      }
+      void active.handle.postPresentationMessage?.({
+        kind: "rich-command",
+        protocolVersion: PROTOCOL_VERSION,
+        documentUri: active.handle.documentUri,
+        sessionId: active.handle.sessionId,
+        controllerId: active.controllerId,
+        documentVersion: active.editorState.documentVersion,
+        ...(contextToken === undefined ? {} : { contextToken }),
+        command,
+      });
+    }),
+  );
 
   const outlineView = vscode.window.createTreeView(MARKDOWN_OUTLINE_VIEW_ID, {
     showCollapseAll: true,
@@ -143,11 +207,49 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   context.subscriptions.push(
+    nativeSearch,
+    workspaceSearch,
+    vscode.window.registerWebviewViewProvider(WORKSPACE_SEARCH_VIEW, workspaceSearch, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
+    vscode.commands.registerCommand(WORKSPACE_SEARCH_COMMAND, () => workspaceSearch.focus()),
+    vscode.commands.registerCommand(WORKSPACE_PREVIEW_COMMAND, () =>
+      workspaceSearch.focus("preview"),
+    ),
+    vscode.commands.registerCommand("vscodeMarkdownLiveEditor.returnToLive", () => {
+      const active = editorSessions.activeStatusSession;
+      if (active !== undefined)
+        void active.handle.postPresentationMessage?.({
+          kind: "rich-command",
+          protocolVersion: PROTOCOL_VERSION,
+          documentUri: active.handle.documentUri,
+          sessionId: active.handle.sessionId,
+          controllerId: active.controllerId,
+          documentVersion: active.editorState.documentVersion,
+          command: "return-to-live",
+        });
+      else void nativeSearch.returnToLive();
+    }),
+    vscode.commands.registerCommand("vscodeMarkdownLiveEditor.openSettings", () =>
+      vscode.commands.executeCommand(
+        "workbench.action.openSettings",
+        "@ext:zcw.vscode-markdown-live-editor",
+      ),
+    ),
+    vscode.commands.registerCommand("vscodeMarkdownLiveEditor.openKeyboardShortcuts", () =>
+      // Do not constrain the native list to the extension source. Once a user
+      // assigns a key, VS Code may classify the row as User and an extension
+      // source filter can hide the very command the user needs to edit/reset.
+      // The standard list remains the authority; users can search the stable
+      // command id (or its title) before and after assigning a key.
+      vscode.commands.executeCommand("workbench.action.openGlobalKeybindings"),
+    ),
     disposable,
     copyDiagnostics,
     navigateToOutlineHeading,
     undo,
     redo,
+    ...richCommands,
     statusBar,
     customEditorRegistration,
     outlineView,
@@ -643,7 +745,7 @@ export function createDocumentChangeHandler(
 }
 
 function createDiagnostics(
-  mode: ReturnType<typeof decodeDiagnosticMode>,
+  mode: DiagnosticMode,
   context: vscode.ExtensionContext,
 ): BoundedDiagnosticLog {
   const output = recordsDiagnosticTrace(mode)

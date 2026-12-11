@@ -1,3 +1,5 @@
+import { verifyWorkspaceSearch } from "./workspaceSearch.js";
+import { verifyWorkspaceSearchShiftJis } from "./workspaceSearchShiftJis.js";
 import assert from "node:assert/strict";
 import { TextDecoder, TextEncoder } from "node:util";
 import * as prettier from "prettier";
@@ -18,6 +20,7 @@ import {
 import { shouldWarnForMarkdownTrailingWhitespace } from "../../src/extension/markdownTrailingWhitespace.js";
 import { PROTOCOL_VERSION, type HostToWebviewMessage } from "../../src/protocol/messages.js";
 import { VscodeDocumentPort } from "../../src/extension/sync/VscodeDocumentPort.js";
+import { verifyV02TextDocumentBoundary } from "./v02.js";
 
 const COMMAND_ID = "vscodeMarkdownLiveEditor.showProjectInfo";
 const OUTLINE_COMMAND_ID = "vscodeMarkdownLiveEditor.navigateToOutlineHeading";
@@ -46,6 +49,8 @@ export async function run(): Promise<void> {
   const extension = vscode.extensions.getExtension(EXTENSION_ID);
   assert.ok(extension, `Extension '${EXTENSION_ID}' was not found.`);
   await extension.activate();
+  await verifyWorkspaceSearch(workspaceFolder.uri, extension.extensionUri);
+  await verifyWorkspaceSearchShiftJis(workspaceFolder.uri, extension.extensionUri);
   await probeIndentationPicker();
 
   const commands = await vscode.commands.getCommands(true);
@@ -114,6 +119,7 @@ export async function run(): Promise<void> {
   await verifySetEndOfLineOperation(workspaceFolder.uri);
   await verifyProductionDocumentChangeListener(workspaceFolder.uri);
   await verifyAutosaveTrailingWhitespaceProtection(workspaceFolder.uri);
+  await verifyV02TextDocumentBoundary(workspaceFolder.uri);
 }
 
 async function verifySequenceLifecycleIntegrity(workspaceUri: vscode.Uri): Promise<void> {
@@ -1949,7 +1955,10 @@ async function probeIndentationPicker(): Promise<void> {
     }
     await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
     await new Promise<void>((resolve) => setTimeout(resolve, 150));
-    await vscode.commands.executeCommand("workbench.action.quickOpenSelectNext");
+    // The size picker starts at the supplied current size (4), not item 1.
+    // Move deliberately to 2; keep the assertion about the selected value.
+    await vscode.commands.executeCommand("workbench.action.quickOpenSelectPrevious");
+    await vscode.commands.executeCommand("workbench.action.quickOpenSelectPrevious");
     await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
     assert.deepEqual(
       await result,

@@ -2,6 +2,8 @@ import { deleteCharBackward, deleteCharForward } from "@codemirror/commands";
 import { markdownLanguage } from "@codemirror/lang-markdown";
 import { EditorState, type Extension, type Range, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
+import { searchReveal, searchPresentation } from "./searchReveal.js";
+import { tableSourceSelectionRanges } from "./tableEditing.js";
 
 import {
   findFencedCodeBlockLines,
@@ -25,6 +27,29 @@ export function createLivePreviewEngine(): LivePreviewEngine {
 
 interface LivePreviewState {
   readonly decorations: DecorationSet;
+}
+
+interface CachedPresentation {
+  readonly syntax: ReturnType<typeof findPresentationSyntax>;
+  readonly unorderedMarkerDepths: ReadonlyMap<number, number>;
+}
+
+// Search navigation and focus changes reuse the same immutable CodeMirror Text
+// instance.  Keep document-derived presentation work out of those transactions;
+// a changed Text identity is the invalidation boundary, while selection/search
+// state remains local to buildDecorations.
+const presentationCache = new WeakMap<object, CachedPresentation>();
+
+function presentationFor(state: EditorState, documentText: string): CachedPresentation {
+  const key = state.doc as unknown as object;
+  const cached = presentationCache.get(key);
+  if (cached !== undefined) return cached;
+  const value: CachedPresentation = {
+    syntax: findPresentationSyntax(documentText),
+    unorderedMarkerDepths: findUnorderedMarkerDepths(documentText),
+  };
+  presentationCache.set(key, value);
+  return value;
 }
 
 export const livePreviewState = StateField.define<LivePreviewState>({
@@ -55,25 +80,28 @@ const livePreviewTheme = EditorView.baseTheme({
   },
   ".cm-scroller": {
     fontFamily: "inherit",
-    lineHeight: "var(--markdown-line-height, 22px)",
+    lineHeight: "var(--markdown-line-height, 1.6)",
     overflow: "auto",
   },
   ".cm-content": {
     boxSizing: "border-box",
     minHeight: "100%",
-    // VS Code 1.136.1 markdown.css uses a 26px reading gutter and 1em top
-    // inset. Keeping the inset on CodeMirror's measured content preserves its
-    // documentTop/coordinate model.
-    padding: "1em 26px 2rem",
+    // CM measures vertical padding but draws open selection edges from the
+    // content box. Horizontal reading space must therefore sit outside that
+    // box, otherwise a multi-line selection paints 26px left of the text.
+    padding: "1em 0 2rem",
+    margin: "0 26px",
   },
   ".cm-line": {
-    lineHeight: "var(--markdown-line-height, 22px)",
+    lineHeight: "var(--markdown-line-height, 1.6)",
     minHeight: "1em",
     paddingLeft: "0",
     paddingRight: "0",
   },
   ".cm-line.cm-live-preview-heading-line": {
-    lineHeight: "1.25",
+    // Keep H4-H6 on the body line rhythm; the heading mark still owns its
+    // font weight/size and H1-H3 may grow their line box naturally.
+    lineHeight: "var(--markdown-line-height, 1.6)",
   },
   ".cm-line.cm-live-preview-heading-line-1, .cm-line.cm-live-preview-heading-line-2": {
     borderBottom:
@@ -297,16 +325,23 @@ class CodeMirrorDecorationLivePreviewEngine implements LivePreviewEngine {
 
 function buildDecorations(state: EditorState): DecorationSet {
   const documentText = state.doc.toString();
-  const selections = state.selection.ranges.map(({ from, to }) => ({ from, to }));
-  const unorderedMarkerDepths = findUnorderedMarkerDepths(documentText);
+  const presentation = presentationFor(state, documentText);
+  const match = state.field(searchReveal, false);
+  const selections = [
+    ...(state.field(searchPresentation, false) ? [] : state.selection.ranges),
+    ...tableSourceSelectionRanges(state),
+  ];
   const decorations = buildStructuralLineDecorations(state, selections);
 
-  for (const syntax of findPresentationSyntax(documentText)) {
-    if (!isSyntaxActive(syntax, selections)) {
+  for (const syntax of presentation.syntax) {
+    const hiddenMatch =
+      match !== undefined &&
+      syntax.markers.some((marker) => match.from < marker.to && match.to > marker.from);
+    if (!isSyntaxActive(syntax, selections) && !hiddenMatch) {
       for (const marker of syntax.markers) {
         if (marker.presentation === "list-unordered") {
           const depth =
-            unorderedMarkerDepths.get(
+            presentation.unorderedMarkerDepths.get(
               unorderedMarkerPosition(documentText, marker.from, marker.to),
             ) ?? 1;
           decorations.push(
@@ -345,9 +380,10 @@ function buildDecorations(state: EditorState): DecorationSet {
         Decoration.line({ class: lineClass }).range(state.doc.lineAt(syntax.from).from),
       );
     }
-    decorations.push(
-      Decoration.mark({ class: className }).range(syntax.contentFrom, syntax.contentTo),
-    );
+    if (syntax.contentFrom < syntax.contentTo)
+      decorations.push(
+        Decoration.mark({ class: className }).range(syntax.contentFrom, syntax.contentTo),
+      );
   }
 
   return Decoration.set(decorations, true);
@@ -435,6 +471,9 @@ function buildStructuralLineDecorations(
   selections: readonly { readonly from: number; readonly to: number }[],
 ): Range<Decoration>[] {
   const decorations: Range<Decoration>[] = [];
+  const match = state.field(searchReveal, false);
+  const matched = (from: number, to: number): boolean =>
+    match !== undefined && match.from < to && match.to > from;
   const fencedCodeLines = new Map(
     findFencedCodeBlockLines(state.doc.toString()).map((line) => [line.from, line]),
   );
@@ -457,6 +496,7 @@ function buildStructuralLineDecorations(
       if (
         fencedCode.markerFrom !== undefined &&
         fencedCode.markerFrom < line.to &&
+        !matched(fencedCode.markerFrom, line.to) &&
         !isLineSelectionActive(line.from, line.to, selections)
       ) {
         decorations.push(
@@ -479,6 +519,7 @@ function buildStructuralLineDecorations(
         decorations.push(Decoration.line({ class: lineClasses.join(" ") }).range(line.from));
         if (
           indentedCode.indentationTo > line.from &&
+          !matched(line.from, indentedCode.indentationTo) &&
           !isLineSelectionActive(line.from, line.to, selections)
         ) {
           decorations.push(
@@ -490,6 +531,7 @@ function buildStructuralLineDecorations(
         }
       } else if (
         isHorizontalRule(line.text) &&
+        !matched(line.from, line.to) &&
         !isLineSelectionActive(line.from, line.to, selections)
       ) {
         decorations.push(

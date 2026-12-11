@@ -29,9 +29,25 @@ import {
   type CustomCssSnapshot,
 } from "../styles/customCss.js";
 import { VscodeCustomCssHost } from "../styles/vscodeCustomCssHost.js";
-import type { MarkdownEditorSessionRegistry } from "./MarkdownEditorSessionRegistry.js";
+import type {
+  MarkdownEditorSessionHandle,
+  MarkdownEditorSessionRegistry,
+} from "./MarkdownEditorSessionRegistry.js";
 import { allocatePresentationRevision } from "./presentationRevision.js";
 import { DocumentIndentation } from "./DocumentIndentation.js";
+import { decodeRichRequest } from "../../protocol/richMessages.js";
+import {
+  MarkdownLinkNavigator,
+  MarkdownResourceSession,
+  resourceRootsForDocument,
+} from "./markdownResources.js";
+import { type NativeSearchBridge } from "./NativeSearchBridge.js";
+import { decodeNativeSearchRequest } from "../../protocol/nativeSearchMessages.js";
+import { SaveAsImageBridge } from "./SaveAsImageBridge.js";
+import { decodeSaveAsImage } from "../../protocol/saveAsImageMessages.js";
+import { getDocumentWriteCapability } from "./documentCapabilities.js";
+import { resolveEditorPreferences } from "./editorPreferences.js";
+import type { EditorPreferences } from "../../protocol/editorPreferences.js";
 
 interface MarkdownEditorBootstrap {
   readonly diagnosticMode: DiagnosticMode;
@@ -40,6 +56,10 @@ interface MarkdownEditorBootstrap {
   readonly sessionId: string;
   readonly nextSequence: number;
   readonly text: string;
+  readonly canEdit?: boolean;
+  readonly minimapEnabled?: boolean;
+  readonly preferences?: EditorPreferences;
+  readonly readOnlyReason?: string;
 }
 
 export interface MarkdownEditorProviderOptions {
@@ -50,6 +70,7 @@ export interface MarkdownEditorProviderOptions {
   readonly customCssHost?: CustomCssHost;
   readonly viewType?: string;
   readonly webviewScriptPath: vscode.Uri;
+  readonly nativeSearch?: NativeSearchBridge;
 }
 
 /**
@@ -59,10 +80,14 @@ export interface MarkdownEditorProviderOptions {
  */
 export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
   private readonly indentation = new DocumentIndentation();
+  private readonly saveAsImages = new SaveAsImageBridge();
+  private readonly linkNavigator: MarkdownLinkNavigator;
   public constructor(
     private readonly coordinator: DocumentSyncCoordinator,
     private readonly options: MarkdownEditorProviderOptions,
-  ) {}
+  ) {
+    this.linkNavigator = new MarkdownLinkNavigator(options.sessionRegistry);
+  }
 
   public resolveCustomTextEditor(
     document: vscode.TextDocument,
@@ -73,7 +98,10 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     const { webview } = webviewPanel;
     webview.options = {
       enableScripts: true,
-      localResourceRoots: [vscode.Uri.joinPath(this.options.webviewScriptPath, "..")],
+      localResourceRoots: [
+        vscode.Uri.joinPath(this.options.webviewScriptPath, ".."),
+        ...resourceRootsForDocument(document),
+      ],
     };
 
     const documentUri = document.uri.toString();
@@ -143,11 +171,56 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     acknowledgements: Map<number, OperationAcknowledgement>,
   ): Promise<void> {
     const lifecycle = { disposed: false };
+    const nativeSearch = this.options.nativeSearch?.register(document, webviewPanel, sessionId);
+    const saveAsImages = this.saveAsImages.register(document, webviewPanel, sessionId);
     let receiveDisposable: vscode.Disposable = vscode.Disposable.from();
     let trackingDisposable: vscode.Disposable = vscode.Disposable.from();
     let trackingReady = false;
     let controllerActivationOrdinal = 0;
     let currentControllerId: string | undefined;
+    // The resolver and CSP share one permission snapshot for this webview.
+    // Changes to the remote-image setting take effect when the editor is reopened.
+    const allowRemoteImages =
+      vscode.workspace.isTrusted &&
+      vscode.workspace
+        .getConfiguration("vscodeMarkdownLiveEditor", document.uri)
+        .get<boolean>("allowRemoteImages", false);
+    const resources = new MarkdownResourceSession(
+      document,
+      webview,
+      (request) =>
+        request.documentUri === documentUri &&
+        request.sessionId === sessionId &&
+        request.controllerId === currentControllerId &&
+        !lifecycle.disposed,
+      allowRemoteImages,
+      () => {
+        if (currentControllerId === undefined || lifecycle.disposed) return;
+        // Re-evaluate roots when the resource scope changes; do not retain
+        // file-specific grants from an earlier workspace configuration.
+        const roots = [
+          vscode.Uri.joinPath(this.options.webviewScriptPath, ".."),
+          ...resourceRootsForDocument(document),
+        ];
+        // Reassigning webview options can reload its controller. Image file
+        // invalidation needs a presentation refresh, not an unchanged grant.
+        const previous = webview.options.localResourceRoots;
+        if (
+          previous?.length !== roots.length ||
+          roots.some((root, index) => root.toString() !== previous[index]?.toString())
+        ) {
+          webview.options = { ...webview.options, localResourceRoots: roots };
+        }
+        void webview.postMessage({
+          kind: "image-resources-changed",
+          protocolVersion: PROTOCOL_VERSION,
+          documentUri,
+          sessionId,
+          controllerId: currentControllerId,
+        });
+      },
+      this.linkNavigator,
+    );
     let styleRevision = 1;
     let latestStyle: CustomCssSnapshot | undefined;
     let customCssSession: CustomCssSession | undefined;
@@ -171,6 +244,8 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
         controllerId: currentControllerId,
         revision: allocatePresentationRevision(),
         ...configuration,
+        preferences: resolveEditorPreferences(document),
+        minimapEnabled: resolveEditorPreferences(document).minimapEnabled,
       });
     };
     const sendLatestStyle = (): void => {
@@ -220,11 +295,17 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
       void customCssSession.start();
     };
     const indentationDisposable = this.indentation.subscribe(document, sendConfiguration);
+    const resourceDocumentDisposable = vscode.workspace.onDidChangeTextDocument((event) => {
+      if (event.document === document) resources.pruneImageWatches(document.getText());
+    });
     const configurationDisposable = vscode.workspace.onDidChangeConfiguration((event): void => {
       if (
         event.affectsConfiguration("editor.insertSpaces", document.uri) ||
         event.affectsConfiguration("editor.indentSize", document.uri) ||
-        event.affectsConfiguration("editor.tabSize", document.uri)
+        event.affectsConfiguration("editor.tabSize", document.uri) ||
+        event.affectsConfiguration("editor.minimap.enabled", document.uri) ||
+        event.affectsConfiguration("editor.wordWrap", document.uri) ||
+        event.affectsConfiguration("vscodeMarkdownLiveEditor", document.uri)
       ) {
         sendConfiguration();
       }
@@ -237,9 +318,11 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     });
     const workspaceFoldersDisposable = vscode.workspace.onDidChangeWorkspaceFolders((): void => {
       recreateCustomCssSession();
+      resources.invalidateImages();
     });
     const trustDisposable = vscode.workspace.onDidGrantWorkspaceTrust((): void => {
       recreateCustomCssSession();
+      resources.invalidateImages();
     });
     const disposeSession = (): void => {
       if (lifecycle.disposed) {
@@ -251,10 +334,14 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
       trackingDisposable.dispose();
       configurationDisposable.dispose();
       indentationDisposable.dispose();
+      resourceDocumentDisposable.dispose();
       workspaceFoldersDisposable.dispose();
       trustDisposable.dispose();
       customCssSession?.dispose();
       acknowledgements.clear();
+      resources.dispose();
+      nativeSearch?.dispose();
+      saveAsImages.dispose();
       this.coordinator.closeSession(documentUri, sessionId);
       panelDispose.dispose();
       cancellationDispose.dispose();
@@ -263,7 +350,10 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     const cancellationDispose = cancellationToken.onCancellationRequested(disposeSession);
 
     diagnostics.record("provider.session.opening", { documentUri, sessionId });
-    const opened = await this.coordinator.openSession(documentUri, sessionId, endpoint);
+    const [opened, capability] = await Promise.all([
+      this.coordinator.openSession(documentUri, sessionId, endpoint),
+      getDocumentWriteCapability(document),
+    ]);
     if (lifecycle.disposed) {
       this.coordinator.closeSession(documentUri, sessionId);
       panelDispose.dispose();
@@ -283,8 +373,27 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
       sessionId,
       nextSequence: 1,
       text: opened.snapshot.text,
+      canEdit: capability.writable,
+      preferences: resolveEditorPreferences(document),
+      minimapEnabled: resolveEditorPreferences(document).minimapEnabled,
+      ...(capability.reason === undefined ? {} : { readOnlyReason: capability.reason }),
     };
     receiveDisposable = webview.onDidReceiveMessage((value: unknown) => {
+      const saveAsImage = decodeSaveAsImage(value);
+      if (saveAsImage !== undefined) {
+        void saveAsImages.receive(saveAsImage);
+        return;
+      }
+      const searchRequest = decodeNativeSearchRequest(value);
+      if (searchRequest !== undefined) {
+        void nativeSearch?.search(searchRequest);
+        return;
+      }
+      const richRequest = decodeRichRequest(value);
+      if (richRequest !== undefined) {
+        void resources.receive(richRequest);
+        return;
+      }
       if (isEditorReadyCandidate(value)) {
         const ready = decodeEditorReadyMessage(value);
         if (
@@ -315,6 +424,8 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
               trackingDisposable = this.registerSession(document, sessionId, webviewPanel);
             }
             currentControllerId = controllerId;
+            nativeSearch?.ready(controllerId);
+            saveAsImages.ready(controllerId);
             this.options.sessionRegistry?.replaceController(sessionId, controllerId);
             endpoint.postMessage({
               kind: "controller-ready",
@@ -342,6 +453,35 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
           });
         return;
       }
+      if (
+        typeof value === "object" &&
+        value !== null &&
+        "kind" in value &&
+        value.kind === "workspace-replace-lock-ack"
+      ) {
+        if (
+          "controllerId" in value &&
+          typeof value.controllerId === "string" &&
+          value.controllerId === currentControllerId &&
+          "documentUri" in value &&
+          value.documentUri === documentUri &&
+          "sessionId" in value &&
+          value.sessionId === sessionId &&
+          "protocolVersion" in value &&
+          value.protocolVersion === PROTOCOL_VERSION &&
+          "token" in value &&
+          typeof value.token === "string" &&
+          value.token.length === 36 &&
+          "version" in value &&
+          typeof value.version === "number" &&
+          Number.isSafeInteger(value.version) &&
+          "accepted" in value &&
+          typeof value.accepted === "boolean" &&
+          !lifecycle.disposed
+        )
+          nativeSearch?.replaceAck(value.controllerId, value.token, value.version, value.accepted);
+        return;
+      }
       if (isEditorStateCandidate(value)) {
         const report = decodeEditorStateMessage(value);
         if (
@@ -351,11 +491,18 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
           report.value.controllerId === currentControllerId &&
           !lifecycle.disposed
         ) {
-          this.options.sessionRegistry?.reportEditorState(
+          const accepted = this.options.sessionRegistry?.reportEditorState(
             sessionId,
             report.value.controllerId,
             report.value,
           );
+          if (accepted === false) return;
+          nativeSearch?.report(report.value);
+          saveAsImages.report(report.value);
+          const active = this.options.sessionRegistry?.activeStatusSession;
+          if (active?.handle.sessionId === sessionId) {
+            this.linkNavigator.deliverWhenReady(document, active.handle, webviewPanel.active);
+          }
         }
         return;
       }
@@ -414,6 +561,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
       webview,
       webview.asWebviewUri(this.options.webviewScriptPath),
       bootstrap,
+      allowRemoteImages,
     );
     diagnostics.record("provider.session.webview-ready", {
       documentUri,
@@ -440,6 +588,8 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
       sessionId,
       nextSequence: 1,
       text: toProtocolText(document.getText()),
+      preferences: resolveEditorPreferences(document),
+      minimapEnabled: resolveEditorPreferences(document).minimapEnabled,
     };
     let trackingDisposable = vscode.Disposable.from();
     let receiveDisposable = vscode.Disposable.from();
@@ -480,6 +630,7 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
       webview,
       webview.asWebviewUri(this.options.webviewScriptPath),
       bootstrap,
+      false,
     );
     return Promise.resolve();
   }
@@ -493,28 +644,26 @@ export class MarkdownEditorProvider implements vscode.CustomTextEditorProvider {
     if (registry === undefined) {
       return vscode.Disposable.from();
     }
-    const registration = registry.register(
-      {
-        documentUri: document.uri.toString(),
-        sessionId,
-        reveal: (): void => {
-          webviewPanel.reveal(undefined, false);
-        },
-        postMessage: (message) => webviewPanel.webview.postMessage(message),
-        postPresentationMessage: (message) => {
-          if (message.kind === "editor-configuration") {
-            const delivered = this.indentation.set(document, {
-              insertSpaces: message.insertSpaces,
-              tabSize: message.tabSize,
-              indentSize: message.indentSize ?? message.tabSize,
-            });
-            if (delivered) return true;
-          }
-          return webviewPanel.webview.postMessage(message);
-        },
+    const handle: MarkdownEditorSessionHandle = {
+      documentUri: document.uri.toString(),
+      sessionId,
+      reveal: (): void => {
+        webviewPanel.reveal(undefined, false);
       },
-      webviewPanel.active,
-    );
+      postMessage: (message) => webviewPanel.webview.postMessage(message),
+      postPresentationMessage: (message) => {
+        if (message.kind === "editor-configuration") {
+          const delivered = this.indentation.set(document, {
+            insertSpaces: message.insertSpaces,
+            tabSize: message.tabSize,
+            indentSize: message.indentSize ?? message.tabSize,
+          });
+          if (delivered) return true;
+        }
+        return webviewPanel.webview.postMessage(message);
+      },
+    };
+    const registration = registry.register(handle, webviewPanel.active);
     const viewStateRegistration = webviewPanel.onDidChangeViewState((event): void => {
       registry.markViewState(sessionId, event.webviewPanel.active);
     });
@@ -570,15 +719,17 @@ function createWebviewHtml(
   webview: vscode.Webview,
   scriptUri: vscode.Uri,
   bootstrap: MarkdownEditorBootstrap,
+  allowRemoteImages: boolean,
 ): string {
   const nonce = randomUUID().replaceAll("-", "");
   const contentSecurityPolicy = [
     "default-src 'none'",
-    `img-src ${webview.cspSource} data:`,
+    `img-src ${webview.cspSource} data:${allowRemoteImages ? " https:" : ""}`,
     `style-src ${webview.cspSource} 'unsafe-inline'`,
     `script-src 'nonce-${nonce}'`,
     `font-src ${webview.cspSource}`,
     "connect-src 'none'",
+    "worker-src blob:",
   ].join("; ");
   const bootstrapJson = JSON.stringify(bootstrap).replaceAll("<", "\\u003c");
   const diagnosticPanel = recordsDiagnosticTrace(bootstrap.diagnosticMode)
@@ -586,7 +737,7 @@ function createWebviewHtml(
     : "";
 
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="${escapeHtmlAttribute(vscode.env.language)}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -594,10 +745,15 @@ function createWebviewHtml(
   <title>Markdown Live Editor</title>
   <style>
     html, body, #editor-root { height: 100%; margin: 0; }
-    body { color: var(--vscode-editor-foreground); background: var(--vscode-editor-background); }
+    /* VS Code adds webview body padding by default. Keep the scrollbar flush right. */
+    body { padding-right: 0; color: var(--vscode-editor-foreground); background: var(--vscode-editor-background); }
     #editor-root { min-height: 0; }
+    .markdown-rich-notice { position: fixed; bottom: 12px; left: 12px; max-width: min(600px, 85vw); padding: 8px 12px; z-index: 30; font: 12px var(--vscode-font-family); color: var(--vscode-notifications-foreground); background: var(--vscode-notifications-background); border: 1px solid var(--vscode-notifications-border); cursor: pointer; }
      #editor-status { position: fixed; right: 0.75rem; bottom: 0.5rem; max-width: min(34rem, 90vw); color: var(--vscode-editorWarning-foreground); background: var(--vscode-editorWarning-background); padding: 0.35rem 0.5rem; border-radius: 3px; font: 12px var(--vscode-font-family); }
      #editor-status[hidden] { display: none; }
+.editor-recovery-copy { display: block; margin-top: 0.4rem; cursor: pointer; color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: 1px solid var(--vscode-button-border, transparent); padding: 0.2rem 0.45rem; font: inherit; }
+.editor-recovery-copy:hover { background: var(--vscode-button-hoverBackground); }
+.editor-recovery-text { display: block; box-sizing: border-box; width: 100%; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); font: inherit; resize: vertical; }
      #editor-diagnostics { position: fixed; left: 0.75rem; bottom: 0.5rem; width: min(64rem, calc(100vw - 1.5rem)); max-height: 35vh; overflow: auto; margin: 0; padding: 0.5rem; color: var(--vscode-editor-foreground); background: var(--vscode-editor-background); border: 1px solid var(--vscode-editorWidget-border); font: 11px var(--vscode-editor-font-family); white-space: pre-wrap; user-select: text; }
   </style>
 </head>
