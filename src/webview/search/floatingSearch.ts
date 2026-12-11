@@ -1,5 +1,6 @@
 import {
   EditorSelection,
+  Prec,
   StateEffect,
   StateField,
   type Extension,
@@ -19,7 +20,6 @@ import { createControlledTooltip, type ControlledTooltip } from "../controlledTo
 import { executeSearch, type SearchExecutor } from "./searchExecutor.js";
 import type { SearchMatch, SearchOptions, SearchResult } from "./searchPlan.js";
 import {
-  clearWorkspaceSearchReveal,
   revealSearchMatch,
   searchReveal,
   searchPresentation,
@@ -29,6 +29,10 @@ import {
 const setMatches = StateEffect.define<readonly SearchMatch[]>();
 export const setWorkspaceSearchHighlights =
   StateEffect.define<readonly { from: number; to: number }[]>();
+const workspaceHit = Decoration.mark({ class: "cm-workspace-search-match" });
+const workspaceCurrent = Decoration.mark({
+  class: "cm-source-search-current cm-workspace-search-current",
+});
 export const workspaceHighlights = StateField.define({
   create: () => Decoration.none,
   update(value, transaction) {
@@ -38,17 +42,43 @@ export const workspaceHighlights = StateField.define({
         next = Decoration.set(
           effect.value
             .filter(({ from, to }) => from < to)
-            .map(({ from, to }) =>
-              Decoration.mark({ class: "cm-workspace-search-match" }).range(from, to),
-            ),
+            .map(({ from, to }) => workspaceHit.range(from, to)),
           true,
         );
       }
     }
     return next;
   },
-  provide: (field) => EditorView.decorations.from(field),
+  provide: (field) =>
+    // The theme mark belongs inside the heading's styled text, not around it.
+    Prec.high(
+      EditorView.decorations.compute([field, searchReveal], (state) => {
+        const hits = state.field(field);
+        const current = state.field(searchReveal, false);
+        if (current?.workspace !== true || current.from >= current.to) return hits;
+        // Use one mark, never one for the match and a second for its selection.
+        return hits.update({
+          filter: (from, to) => from !== current.from || to !== current.to,
+          add: [workspaceCurrent.range(current.from, current.to)],
+        });
+      }),
+    ),
 });
+export const workspaceFindSelection = EditorView.editorAttributes.compute(
+  [searchReveal, "selection"],
+  (state) => {
+    const hit = state.field(searchReveal, false);
+    const { main, ranges } = state.selection;
+    // Keep the real text selection for copying/editing; suppress only its extra paint.
+    return hit?.workspace === true &&
+      ranges.length === 1 &&
+      !main.empty &&
+      main.from === hit.from &&
+      main.to === hit.to
+      ? { class: "cm-workspace-find-selection" }
+      : {};
+  },
+);
 const BUSY_STATUS_DELAY_MS = 200;
 export const searchMatches = StateField.define<readonly SearchMatch[]>({
   create: () => [],
@@ -63,15 +93,10 @@ const currentHighlight = StateField.define({
   update(value, transaction) {
     let next = transaction.docChanged ? Decoration.none : value;
     for (const effect of transaction.effects) {
-      if (
-        effect.is(clearWorkspaceSearchReveal) &&
-        transaction.startState.field(searchReveal, false)?.workspace === true
-      )
-        next = Decoration.none;
       if (effect.is(revealSearchMatch)) {
         const match = effect.value;
         next =
-          match && match.from < match.to
+          match && match.workspace !== true && match.from < match.to
             ? Decoration.set([
                 Decoration.mark({ class: "cm-source-search-current" }).range(match.from, match.to),
               ])
@@ -623,6 +648,7 @@ export function createFloatingSearch(options: {
       highlights,
       currentHighlight,
       workspaceHighlights,
+      workspaceFindSelection,
       ViewPlugin.fromClass(FloatingSearch),
       keymap.of([
         {
@@ -761,6 +787,14 @@ export function createFloatingSearch(options: {
           outline:
             "1px solid var(--vscode-editor-findMatchBorder, var(--vscode-contrastActiveBorder, transparent))",
         },
+        ".cm-workspace-search-current": {
+          borderRadius: "2px",
+          outline:
+            "1px solid var(--vscode-editor-findMatchBorder, var(--vscode-contrastActiveBorder, var(--vscode-focusBorder, #007fd4)))",
+          outlineOffset: "-1px",
+        },
+        "&.cm-workspace-find-selection > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
+          { visibility: "hidden" },
       }),
     ],
   };

@@ -229,9 +229,15 @@ details[open] > .file-summary::before {
   text-align: start;
   padding: 2px 4px 2px 17px;
 }
-.match[aria-current="true"] {
-  background: var(--vscode-list-activeSelectionBackground);
-  color: var(--vscode-list-activeSelectionForeground);
+.match-row:has(> .match[aria-current="true"]) {
+  background: var(--vscode-list-activeSelectionBackground, #094771);
+  color: var(--vscode-list-activeSelectionForeground, white);
+  border-radius: 2px;
+  box-shadow: inset 2px 0 var(--vscode-focusBorder, #007fd4);
+}
+.match-row:has(> .match[aria-current="true"]) .match,
+.match-row:has(> .match[aria-current="true"]) .line {
+  color: inherit;
 }
 .match span:last-child {
   overflow: hidden;
@@ -249,7 +255,9 @@ mark {
   color: inherit;
 }
 .match[aria-current="true"] mark {
-  background: var(--vscode-editor-findMatchBackground);
+  background: transparent;
+  font-weight: 700;
+  text-decoration: underline;
 }
 .preview,
 .file-actions {
