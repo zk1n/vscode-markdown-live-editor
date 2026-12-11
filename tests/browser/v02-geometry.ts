@@ -331,6 +331,8 @@ export async function runV02Geometry(
     view.state.selection.main.from === second.contentFrom,
     "Tab priority did not reach next table cell",
   );
+  view.dispatch({ selection: { anchor: first.contentFrom } });
+  // The selection can redraw the row widget. Use the connected target.
   const firstCell = view.contentDOM.querySelector<HTMLElement>(
     `[data-table-cell="${String(first.contentFrom)}"]`,
   );
@@ -338,7 +340,6 @@ export async function runV02Geometry(
     `[data-table-cell="${String(second.contentFrom)}"]`,
   );
   requireCondition(firstCell !== null && secondCell !== null, "context table cells missing");
-  view.dispatch({ selection: { anchor: first.contentFrom } });
   contextMenu(secondCell);
   const tableContext = nativeContext(secondCell);
   requireCondition(

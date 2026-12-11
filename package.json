@@ -274,23 +274,6 @@
     ],
     "keybindings": [
       {
-        "command": "vscodeMarkdownLiveEditor.undo",
-        "key": "ctrl+z",
-        "mac": "cmd+z",
-        "when": "activeCustomEditorId == vscodeMarkdownLiveEditor.editor"
-      },
-      {
-        "command": "vscodeMarkdownLiveEditor.redo",
-        "key": "ctrl+y",
-        "when": "activeCustomEditorId == vscodeMarkdownLiveEditor.editor"
-      },
-      {
-        "command": "vscodeMarkdownLiveEditor.redo",
-        "key": "ctrl+shift+z",
-        "mac": "cmd+shift+z",
-        "when": "activeCustomEditorId == vscodeMarkdownLiveEditor.editor"
-      },
-      {
         "command": "vscodeMarkdownLiveEditor.find",
         "key": "ctrl+f",
         "mac": "cmd+f",

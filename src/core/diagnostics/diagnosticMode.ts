@@ -6,6 +6,14 @@ export function decodeDiagnosticMode(value: unknown): DiagnosticMode {
   return isDiagnosticMode(value) ? value : "off";
 }
 
+/** Installed editors must always use the authoritative document, regardless of settings. */
+export function resolveExtensionDiagnosticMode(
+  isDevelopment: boolean,
+  readSetting: () => unknown,
+): DiagnosticMode {
+  return isDevelopment ? decodeDiagnosticMode(readSetting()) : "off";
+}
+
 export function isDiagnosticMode(value: unknown): value is DiagnosticMode {
   return typeof value === "string" && (DIAGNOSTIC_MODES as readonly string[]).includes(value);
 }

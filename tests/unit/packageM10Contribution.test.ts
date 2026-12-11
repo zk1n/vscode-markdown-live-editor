@@ -10,6 +10,7 @@ interface PackageManifest {
       >;
     };
     readonly commands?: readonly { readonly command?: string }[];
+    readonly menus?: Readonly<Record<string, readonly { readonly command?: string }[]>>;
     readonly keybindings?: readonly {
       readonly command?: string;
       readonly key?: string;
@@ -19,7 +20,7 @@ interface PackageManifest {
 }
 
 describe("M10 package contributions", () => {
-  it("contributes blurred history keybindings and the restricted literal CSS setting", () => {
+  it("retains explicit history commands and restricted CSS without global Undo/Redo shortcuts", () => {
     const manifest = JSON.parse(
       readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
     ) as PackageManifest;
@@ -37,20 +38,12 @@ describe("M10 package contributions", () => {
       "table-source",
     ])
       expect(commands).toContain(`vscodeMarkdownLiveEditor.${command}`);
-    expect(manifest.contributes?.keybindings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          command: "vscodeMarkdownLiveEditor.undo",
-          key: "ctrl+z",
-          when: "activeCustomEditorId == vscodeMarkdownLiveEditor.editor",
-        }),
-        expect.objectContaining({
-          command: "vscodeMarkdownLiveEditor.redo",
-          key: "ctrl+y",
-          when: "activeCustomEditorId == vscodeMarkdownLiveEditor.editor",
-        }),
-      ]),
-    );
+    const keybindings = manifest.contributes?.keybindings ?? [];
+    const editMenu = manifest.contributes?.menus?.["menubar/edit"] ?? [];
+    for (const command of ["vscodeMarkdownLiveEditor.undo", "vscodeMarkdownLiveEditor.redo"]) {
+      expect(keybindings).not.toContainEqual(expect.objectContaining({ command }));
+      expect(editMenu).toContainEqual(expect.objectContaining({ command }));
+    }
     expect(
       manifest.contributes?.configuration?.properties?.["vscodeMarkdownLiveEditor.customCss"],
     ).toMatchObject({ type: "string", restricted: true });
