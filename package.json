@@ -442,11 +442,13 @@
     "@codemirror/language": "6.12.4",
     "@codemirror/search": "6.7.1",
     "@codemirror/state": "6.7.1",
-    "@codemirror/view": "6.43.10"
+    "@codemirror/view": "6.43.10",
+    "picomatch": "4.0.7"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",
     "@types/node": "24.13.3",
+    "@types/picomatch": "4.0.3",
     "@types/vscode": "1.120.0",
     "@vscode/ripgrep": "1.18.0",
     "@vscode/test-electron": "3.1.0",

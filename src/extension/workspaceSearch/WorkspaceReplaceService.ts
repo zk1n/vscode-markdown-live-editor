@@ -3,13 +3,13 @@ import { realpathSync, statSync, type BigIntStats } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { boundedDocumentText, readSearchSource } from "./fileSource.js";
 import { WorkspaceMatcher } from "./matcher.js";
+import { physicalIdentity, physicalSearchSourceNow, sourceFingerprint } from "./searchSnapshot.js";
 import {
-  physicalIdentity,
-  physicalSearchSourceNow,
-  resolveWorkspaceFile,
-  sourceFingerprint,
-} from "./searchSnapshot.js";
-import type { SearchFileResult, WorkspaceQuery } from "./searchWorkspace.js";
+  externalLinkStillAllowed,
+  resolveSearchResultFile,
+  type SearchFileResult,
+  type WorkspaceQuery,
+} from "./searchWorkspace.js";
 import type { WorkspaceSearchHit } from "../../core/search/searchPlan.js";
 import type { ReplacementLease } from "../editor/WorkspaceReplacementLease.js";
 
@@ -98,8 +98,8 @@ export async function replaceWorkspaceMatches(
     skipped,
     ...(liveUnavailable ? { liveUnavailable } : {}),
   });
-  const physicalPath = ({ uri, realRoots }: SearchFileResult): Promise<string | undefined> =>
-    query.openOnly ? realpath(uri.fsPath) : resolveWorkspaceFile(uri.fsPath, realRoots);
+  const physicalPath = (file: SearchFileResult): Promise<string | undefined> =>
+    query.openOnly ? realpath(file.uri.fsPath) : resolveSearchResultFile(file);
   try {
     if (!trustedWorkspace()) return result("rejected");
     const activeLive = (): string[] => [...new Set([...liveUris(), ...controllerUris()])].sort();
@@ -222,6 +222,8 @@ export async function replaceWorkspaceMatches(
           physicalIdentity: identity,
           fileStillCurrent: () => {
             try {
+              if (file.externalFollowFolder !== undefined && !externalLinkStillAllowed(file))
+                return false;
               if (realpathSync.native(file.uri.fsPath) !== path) return false;
               const now = statSync(path, { bigint: true });
               return (

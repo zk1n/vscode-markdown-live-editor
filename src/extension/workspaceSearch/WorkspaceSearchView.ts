@@ -3,11 +3,16 @@ import { randomBytes } from "node:crypto";
 import { constants, existsSync } from "node:fs";
 import { access, chmod, lstat } from "node:fs/promises";
 import { vscodeLocalizer } from "../localization.js";
-import { searchWorkspace, type SearchFileResult, type WorkspaceQuery } from "./searchWorkspace.js";
+import {
+  resolveSearchResultFile,
+  searchWorkspace,
+  type SearchFileResult,
+  type WorkspaceQuery,
+} from "./searchWorkspace.js";
 import { boundedDocumentText } from "./fileSource.js";
 import { WorkspaceReplacePreview } from "./WorkspaceReplacePreview.js";
 import { replaceWorkspaceMatches } from "./WorkspaceReplaceService.js";
-import { resolveWorkspaceFile, sourceFingerprint } from "./searchSnapshot.js";
+import { sourceFingerprint } from "./searchSnapshot.js";
 import type { NativeSearchBridge } from "../editor/NativeSearchBridge.js";
 
 export const WORKSPACE_SEARCH_VIEW = "vscodeMarkdownLiveEditor.workspaceSearch";
@@ -448,7 +453,7 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
     };
     try {
       if (!state.query.openOnly) {
-        const physical = await resolveWorkspaceFile(file.uri.fsPath, file.realRoots);
+        const physical = await resolveSearchResultFile(file);
         if (physical === undefined) {
           refresh();
           return;
@@ -456,6 +461,10 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
       }
       if (!stillCurrent()) return;
       const document = await vscode.workspace.openTextDocument(file.uri);
+      if (!state.query.openOnly && (await resolveSearchResultFile(file)) === undefined) {
+        refresh();
+        return;
+      }
       const version = document.version;
       const text = boundedDocumentText(document);
       if (!stillCurrent() || document.isClosed) return;

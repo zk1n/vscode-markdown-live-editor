@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,7 @@ const userDataDirectory = await mkdtemp(
 );
 const fixtureWorkspace = path.join(userDataDirectory, "workspace-fixtures");
 let developmentPath = projectRoot;
+let workspaceToOpen = fixtureWorkspace;
 
 try {
   await mkdir(fixtureWorkspace);
@@ -57,12 +58,36 @@ try {
       await copyFile(path.join(projectRoot, file), target);
     }
   }
+  if (process.argv.includes("--v02")) {
+    process.env["V02_WORKSPACE_SEARCH_TEST"] = "1";
+    const second = path.join(userDataDirectory, "second-root");
+    await mkdir(second);
+    workspaceToOpen = path.join(userDataDirectory, "test.code-workspace");
+    await writeFile(
+      workspaceToOpen,
+      JSON.stringify({
+        folders: [
+          { name: "first", path: fixtureWorkspace },
+          { name: "second", path: second },
+        ],
+      }),
+    );
+    await cp(
+      path.join(projectRoot, "dist", "search-bin"),
+      path.join(developmentPath, "dist", "search-bin"),
+      { recursive: true },
+    );
+    await copyFile(
+      path.join(projectRoot, "dist", "workspace-match.cjs"),
+      path.join(developmentPath, "dist", "workspace-match.cjs"),
+    );
+  }
   const exitCode = await runTests({
     extensionDevelopmentPath: developmentPath,
     extensionTestsPath: path.join(projectRoot, "dist", "extension-host", testBundle),
     version,
     ...(executablePath === undefined ? {} : { vscodeExecutablePath: executablePath }),
-    launchArgs: ["--disable-extensions", "--user-data-dir", userDataDirectory, fixtureWorkspace],
+    launchArgs: ["--disable-extensions", "--user-data-dir", userDataDirectory, workspaceToOpen],
   });
 
   if (exitCode !== 0) {

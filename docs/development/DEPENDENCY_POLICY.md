@@ -133,3 +133,12 @@ Use a maintained patched release and restrictive security configuration. Securit
 - cloud SDKs
 
 These may be reconsidered only with a clear benefit and ADR.
+
+### Picomatch (workspace search exclude adapter)
+
+Picomatch 4.0.7 (MIT, no transitive runtime dependencies) compiles a conditional
+exclude once per folder. It includes the upstream 4.0.4 security fixes, runs on
+the minimum supported Extension Host, and bundles its MIT notice with the adapter.
+The adapter matches slash-separated paths, includes dotfiles, disables extglobs
+and leading negation, and caps pattern length. It only selects candidate paths:
+it does not read or write documents or compare replacement ranges.

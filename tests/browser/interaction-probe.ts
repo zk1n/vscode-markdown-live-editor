@@ -140,6 +140,21 @@ async function run(): Promise<void> {
   const view = content && EditorView.findFromDOM(content);
   check(view, "editor missing");
   await wait(() => view.contentDOM.contentEditable === "true", "controller not ready");
+  const source = view.state.doc.toString();
+  if (source.startsWith("\u65e5\u672c\u8a9e ")) {
+    view.focus();
+    view.dispatch({ selection: { anchor: 3 } });
+    paste(view, "!");
+    check(
+      view.state.doc.toString() === source.slice(0, 3) + "!" + source.slice(3),
+      "CP932 edit failed",
+    );
+    const ack = acknowledgements;
+    press(view.contentDOM, "s", true);
+    await wait(() => acknowledgements > ack, "CP932 Live Save did not finish");
+    report("interaction-result", { ok: true, text: view.state.doc.toString(), synthetic: true });
+    return;
+  }
   const gutter = Array.from(view.dom.querySelectorAll(".cm-lineNumbers .cm-gutterElement")).find(
     (element) => element.textContent === "3" && element.getBoundingClientRect().height > 0,
   );
