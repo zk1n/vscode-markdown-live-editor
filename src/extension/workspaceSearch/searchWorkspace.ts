@@ -4,7 +4,6 @@ import { readdir, realpath } from "node:fs/promises";
 import {
   insideRoot,
   physicalSearchSource,
-  resolveWorkspaceFile,
   sourceFingerprint,
   type PhysicalSearchSource,
 } from "./searchSnapshot.js";
@@ -64,11 +63,8 @@ function workspaceExcludes(folder: vscode.WorkspaceFolder): ConfiguredExcludes {
   return configuredExcludes(value("files"), value("search"));
 }
 
-export function followsWorkspaceLinks(folder: vscode.WorkspaceFolder): boolean {
-  return (
-    vscode.workspace.isTrusted &&
-    vscode.workspace.getConfiguration("search", folder.uri).get("followSymlinks", true)
-  );
+function followsWorkspaceLinks(folder: vscode.WorkspaceFolder): boolean {
+  return vscode.workspace.getConfiguration("search", folder.uri).get("followSymlinks", true);
 }
 
 export function externalLinkStillAllowed(file: SearchFileResult): boolean {
@@ -76,6 +72,7 @@ export function externalLinkStillAllowed(file: SearchFileResult): boolean {
     ({ uri }) => uri.toString() === file.externalFollowFolder,
   );
   return (
+    vscode.workspace.isTrusted &&
     folder?.uri.scheme === "file" &&
     file.uri.scheme === "file" &&
     insideRoot(folder.uri.fsPath, file.uri.fsPath) &&
@@ -84,16 +81,19 @@ export function externalLinkStillAllowed(file: SearchFileResult): boolean {
 }
 
 export async function resolveSearchResultFile(file: SearchFileResult): Promise<string | undefined> {
-  if (file.externalFollowFolder === undefined)
-    return resolveWorkspaceFile(file.uri.fsPath, file.realRoots);
-  if (!externalLinkStillAllowed(file)) return undefined;
+  const external = file.externalFollowFolder !== undefined;
+  if (external && !externalLinkStillAllowed(file)) return undefined;
+  const expected = file.physicalSource;
+  if (expected === undefined) return undefined;
   const actual = await physicalSearchSource(file.uri.fsPath);
-  return actual !== undefined &&
-    actual.path === file.physicalSource?.path &&
-    actual.identity === file.physicalSource.identity &&
-    externalLinkStillAllowed(file)
-    ? actual.path
-    : undefined;
+  if (actual?.path !== expected.path || actual.identity !== expected.identity) return undefined;
+  if (
+    external
+      ? !externalLinkStillAllowed(file)
+      : !file.realRoots.some((root) => insideRoot(root, actual.path))
+  )
+    return undefined;
+  return actual.path;
 }
 
 interface SearchCandidate {
@@ -196,15 +196,21 @@ export async function searchWorkspace(
         if (uri.scheme === "file")
           physicalSource = await physicalSearchSource(uri.fsPath).catch(() => undefined);
         if (!query.openOnly) {
-          if (physicalSource === undefined || folder === undefined) continue;
+          if (physicalSource === undefined || folder === undefined) {
+            skipped++;
+            continue;
+          }
           const physicalPath = physicalSource.path;
           if (!realRoots.some((root) => insideRoot(root, physicalPath))) {
             if (
+              !vscode.workspace.isTrusted ||
               candidate.follow !== true ||
               !insideRoot(folder.uri.fsPath, uri.fsPath) ||
               !followsWorkspaceLinks(folder)
-            )
+            ) {
+              skipped++;
               continue;
+            }
             externalFollowFolder = folder.uri.toString();
           }
           const siblings = conditionalExcludeSiblings(name, candidate.conditional ?? []);
@@ -218,16 +224,19 @@ export async function searchWorkspace(
             let entries = siblingDirectories.get(parent);
             if (entries === undefined) {
               entries = new Set(await readdir(parent));
-              if (siblingDirectories.size >= 32) siblingDirectories.clear();
-              siblingDirectories.set(parent, entries);
-            }
+              if (siblingDirectories.size >= 32) {
+                const oldest = siblingDirectories.keys().next();
+                if (!oldest.done) siblingDirectories.delete(oldest.value);
+              }
+            } else siblingDirectories.delete(parent);
+            siblingDirectories.set(parent, entries);
             const names = entries;
             if (siblings.some((sibling) => names.has(sibling))) continue;
           }
         }
         if (
           externalFollowFolder !== undefined &&
-          (folder === undefined || !followsWorkspaceLinks(folder))
+          (!vscode.workspace.isTrusted || folder === undefined || !followsWorkspaceLinks(folder))
         )
           continue;
         source = await readSearchSource(uri, documents, signal, physicalSource?.path);

@@ -43,6 +43,7 @@ export class WorkspaceReplacePreview
       if (!query.openOnly && (await resolveSearchResultFile(file)) === undefined) return false;
       signal.throwIfAborted();
       const document = await vscode.workspace.openTextDocument(file.uri);
+      if (!query.openOnly && (await resolveSearchResultFile(file)) === undefined) return false;
       const version = document.version;
       const text = boundedDocumentText(document);
       if (text === undefined || sourceFingerprint(text) !== file.fingerprint) return false;

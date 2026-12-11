@@ -59,6 +59,7 @@ try {
     }
   }
   if (process.argv.includes("--v02")) {
+    process.env["V02_WORKSPACE_SEARCH_TEST"] = "1";
     const second = path.join(userDataDirectory, "second-root");
     await mkdir(second);
     workspaceToOpen = path.join(userDataDirectory, "test.code-workspace");

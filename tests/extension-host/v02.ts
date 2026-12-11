@@ -46,7 +46,8 @@ export async function run(): Promise<void> {
   await verifyV02Interaction(workspaceFolder.uri);
   await verifyV02ImageLifecycle(workspaceFolder.uri);
   await verifyU6SettingsAndCommands(workspaceFolder.uri);
-  await verifyWorkspaceSearch(extension.extensionUri);
+  if (process.env["V02_WORKSPACE_SEARCH_TEST"] === "1")
+    await verifyWorkspaceSearch(extension.extensionUri);
 }
 
 /**
@@ -129,6 +130,21 @@ async function verifyExplicitShiftJisSave(workspaceUri: vscode.Uri): Promise<voi
   assert.deepEqual(Buffer.from(await vscode.workspace.fs.readFile(uri)), expected);
   assert.equal(saved.kind, "applied", saved.kind === "rejected" ? saved.note : undefined);
   assert.equal(saved.snapshot.text, "\u65e5\u672c\u8a9e!\n");
+  // VS Code can write a lossy representation of an unsupported character.
+  // The Live barrier must not acknowledge that as a verified save.
+  const incompatible = "\u65e5\u672c\u8a9e\u{1f600}\n";
+  assert.equal(
+    (await port.replaceDocument(uri.toString(), document.version, incompatible)).kind,
+    "applied",
+  );
+  const lossy = await port.saveDocument(uri.toString());
+  assert.equal(lossy.kind, "rejected");
+  assert.notEqual(
+    await vscode.workspace.decode(await vscode.workspace.fs.readFile(uri), {
+      encoding: "shiftjis",
+    }),
+    incompatible.replaceAll("\n", "\r\n"),
+  );
   console.log("V02_EXPLICIT_SHIFTJIS_SAVE_PASS");
 }
 

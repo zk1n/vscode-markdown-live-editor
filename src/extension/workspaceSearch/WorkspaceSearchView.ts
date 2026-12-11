@@ -461,6 +461,10 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
       }
       if (!stillCurrent()) return;
       const document = await vscode.workspace.openTextDocument(file.uri);
+      if (!state.query.openOnly && (await resolveSearchResultFile(file)) === undefined) {
+        refresh();
+        return;
+      }
       const version = document.version;
       const text = boundedDocumentText(document);
       if (!stillCurrent() || document.isClosed) return;

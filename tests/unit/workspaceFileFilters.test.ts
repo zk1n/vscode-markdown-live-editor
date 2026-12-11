@@ -39,6 +39,13 @@ describe("workspace file filtering", () => {
       "file.test.tsx",
     ]);
   });
+  it("matches hidden directories and files with the same sibling rule", () => {
+    const settings = configuredExcludes({}, { "**/*.md": { when: "$(basename).ts" } });
+    expect(conditionalExcludeSiblings(".github/notes.md", settings.conditional)).toEqual([
+      "notes.ts",
+    ]);
+    expect(conditionalExcludeSiblings(".draft.md", settings.conditional)).toEqual([".draft.ts"]);
+  });
   it("uses an exact sibling name without treating it as a path", () => {
     const settings = configuredExcludes(
       {},

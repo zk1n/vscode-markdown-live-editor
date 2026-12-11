@@ -23,6 +23,8 @@ export async function verifyWorkspaceSearch(extensionUri: vscode.Uri): Promise<v
     write(first.uri, ".ignore", "ignored.md\n"),
     write(first.uri, "ignored.md", needle),
     write(first.uri, "paired.md", needle),
+    write(first.uri, ".draft.md", needle),
+    write(first.uri, ".draft.ts", "nonmatch"),
     write(first.uri, "paired.ts", "nonmatch"),
     write(first.uri, "lone.md", needle),
     write(first.uri, "nested/scoped.md", needle),
@@ -35,6 +37,8 @@ export async function verifyWorkspaceSearch(extensionUri: vscode.Uri): Promise<v
   await symlink(external.fsPath, logical.fsPath, process.platform === "win32" ? "junction" : "dir");
 
   const searchConfig = vscode.workspace.getConfiguration("search", first.uri);
+  const originalExcludes = searchConfig.inspect("exclude")?.workspaceFolderValue;
+  const originalFollow = searchConfig.inspect("followSymlinks")?.workspaceValue;
   await searchConfig.update(
     "exclude",
     { "**/*.md": { when: "$(basename).ts" } },
@@ -66,7 +70,7 @@ export async function verifyWorkspaceSearch(extensionUri: vscode.Uri): Promise<v
       (file) => hits.push(file),
     );
     assert.equal(summary.invalid, false);
-    assert.equal(summary.skipped, 0);
+    assert.equal(summary.count, hits.length);
     return hits;
   }
   const labels = (files: readonly SearchFileResult[]): string[] =>
@@ -84,6 +88,7 @@ export async function verifyWorkspaceSearch(extensionUri: vscode.Uri): Promise<v
       "second/nested/scoped.md",
     ]);
     assert.deepEqual(labels(await find({ useIgnore: false })), [
+      "first/.draft.md",
       "first/ignored.md",
       "first/lone.md",
       "first/nested/scoped.md",
@@ -149,8 +154,31 @@ export async function verifyWorkspaceSearch(extensionUri: vscode.Uri): Promise<v
       process.platform === "win32" ? "junction" : "dir",
     );
     assert.equal(await resolveSearchResultFile(linked), undefined);
+    const staleReplace = await replaceWorkspaceMatches(
+      worker,
+      [{ file: linked, hits: linked.hits }],
+      query,
+      "must not apply",
+      false,
+      signal,
+    );
+    assert.equal(staleReplace.applied, 0);
+    assert.equal(
+      new TextDecoder().decode(await vscode.workspace.fs.readFile(uri(alternate, "target.md"))),
+      needle,
+    );
     console.log("V02_WORKSPACE_SEARCH_PASS multi-root/sibling/ignore/symlink/safe-replace");
   } finally {
     await unlink(logical.fsPath).catch(() => undefined);
+    await searchConfig.update(
+      "exclude",
+      originalExcludes,
+      vscode.ConfigurationTarget.WorkspaceFolder,
+    );
+    await searchConfig.update(
+      "followSymlinks",
+      originalFollow,
+      vscode.ConfigurationTarget.Workspace,
+    );
   }
 }
