@@ -136,6 +136,7 @@ if (new URLSearchParams(window.location.search).has("manual")) {
 } else run();
 
 async function runGeometryHarness(editor: EditorView): Promise<void> {
+  await assertWorkspaceSearchResizeGrip();
   await animationFrame();
   editor.requestMeasure();
   await animationFrame();
@@ -190,6 +191,53 @@ async function runGeometryHarness(editor: EditorView): Promise<void> {
     ),
     phases,
   });
+}
+
+async function assertWorkspaceSearchResizeGrip(): Promise<void> {
+  // Chromium renders the native resizer and scrollbar corner apart from the
+  // textarea, so a DOM-only test cannot detect a return to its default glyph.
+  const response = await fetch("/src/webview/workspaceSearch.css");
+  if (!response.ok) throw new Error("Could not load the workspace search styles.");
+  const host = document.createElement("div");
+  host.style.cssText = "width:288px;position:fixed;left:-500px;top:0";
+  const root = host.attachShadow({ mode: "open" });
+  const theme = document.createElement("style");
+  theme.textContent = await response.text();
+  const container = document.createElement("div");
+  container.className = "query-input";
+  const query = document.createElement("textarea");
+  query.rows = 1;
+  const options = document.createElement("div");
+  options.className = "query-options";
+  options.textContent = "Aa  ab  .*";
+  container.append(query, options);
+  root.append(theme, container);
+  document.body.append(host);
+  try {
+    for (const [paper, ink] of [
+      ["rgb(35, 36, 37)", "rgb(160, 161, 162)"],
+      ["rgb(245, 246, 247)", "rgb(90, 91, 92)"],
+    ] as const) {
+      host.style.setProperty("--vscode-input-background", paper);
+      host.style.setProperty("--vscode-descriptionForeground", ink);
+      for (const overflowing of [false, true]) {
+        query.value = overflowing ? "one\ntwo\nthree\nfour\nfive" : "one";
+        const grip = getComputedStyle(query, "::-webkit-resizer");
+        const corner = getComputedStyle(query, "::-webkit-scrollbar-corner");
+        if (
+          getComputedStyle(query).resize !== "vertical" ||
+          query.scrollHeight > query.clientHeight !== overflowing ||
+          !grip.backgroundImage.includes(ink) ||
+          grip.backgroundSize !== "9px 9px" ||
+          corner.backgroundColor !== paper ||
+          query.getBoundingClientRect().right > options.getBoundingClientRect().left
+        )
+          throw new Error("Workspace search grip or corner does not match its input.");
+      }
+    }
+  } finally {
+    host.remove();
+  }
 }
 
 function measurePhase(editor: EditorView, name: string): GeometryPhaseResult {

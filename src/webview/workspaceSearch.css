@@ -58,6 +58,22 @@ select {
 .query-input textarea {
   resize: vertical;
 }
+.query-input textarea::-webkit-scrollbar-corner {
+  background: var(--vscode-input-background);
+}
+.query-input textarea::-webkit-resizer {
+  /* Paint a stable grip instead of Chromium's scrollbar-corner glyph.
+     Keeping native resize preserves the drag target and interaction. */
+  background: linear-gradient(
+      135deg,
+      transparent 0 48%,
+      var(--vscode-descriptionForeground, currentColor) 48% 56%,
+      transparent 56% 70%,
+      var(--vscode-descriptionForeground, currentColor) 70% 78%,
+      transparent 78%
+    )
+    right 2px bottom 2px / 9px 9px no-repeat var(--vscode-input-background);
+}
 .query-input textarea::placeholder,
 input::placeholder {
   color: var(--vscode-input-placeholderForeground);
