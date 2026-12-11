@@ -13,11 +13,14 @@ form {
 }
 .query-row,
 .replace-row,
-.scope-row {
+.search-actions {
   display: flex;
   gap: 3px;
   align-items: center;
   min-width: 0;
+}
+.search-actions {
+  justify-content: flex-end;
 }
 .query-input,
 .replace-input {
@@ -54,6 +57,22 @@ select {
 }
 .query-input textarea {
   resize: vertical;
+}
+.query-input textarea::-webkit-scrollbar-corner {
+  background: var(--vscode-input-background);
+}
+.query-input textarea::-webkit-resizer {
+  /* Paint a stable grip instead of Chromium's scrollbar-corner glyph.
+     Keeping native resize preserves the drag target and interaction. */
+  background: linear-gradient(
+      135deg,
+      transparent 0 48%,
+      var(--vscode-descriptionForeground, currentColor) 48% 56%,
+      transparent 56% 70%,
+      var(--vscode-descriptionForeground, currentColor) 70% 78%,
+      transparent 78%
+    )
+    right 2px bottom 2px / 9px 9px no-repeat var(--vscode-input-background);
 }
 .query-input textarea::placeholder,
 input::placeholder {
@@ -106,7 +125,7 @@ button:hover,
   transform: rotate(45deg);
 }
 #replace-section,
-.scope-row,
+.search-actions,
 #details,
 #status {
   margin-inline-start: 24px;
@@ -129,11 +148,10 @@ button:hover,
   margin: 0;
   opacity: 0;
 }
-.scope-row select {
-  flex: 1 1 0;
+#details select {
+  width: 100%;
   min-height: 23px;
-  min-width: 0;
-  max-width: 100%;
+  margin: 2px 0 5px;
   padding-inline: 3px;
 }
 #details label {

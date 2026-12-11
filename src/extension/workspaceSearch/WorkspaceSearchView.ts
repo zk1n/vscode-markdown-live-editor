@@ -564,18 +564,7 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
       '" aria-label="' +
       label("Replace All") +
       '">⇉</button></div></details>' +
-      '<div class="scope-row"><select id="scope-select" aria-label="' +
-      label("Search scope") +
-      '">' +
-      '<option value="workspace"' +
-      (hasSearchWorkspace() ? "" : " disabled") +
-      ">" +
-      label("Workspace") +
-      '</option><option value="open"' +
-      (hasSearchWorkspace() ? "" : " selected") +
-      ">" +
-      label("Open Editors") +
-      "</option></select>" +
+      '<div class="search-actions">' +
       '<button type="submit" class="icon" title="' +
       label("Refresh Search") +
       '" aria-label="' +
@@ -591,7 +580,20 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
       '" aria-label="' +
       label("Search Details") +
       '">…</button></div>' +
-      '<div id="details" hidden><label for="include">' +
+      '<div id="details" hidden>' +
+      '<label for="scope-select">' +
+      label("Search scope") +
+      '</label><select id="scope-select">' +
+      '<option value="workspace"' +
+      (hasSearchWorkspace() ? "" : " disabled") +
+      ">" +
+      label("Workspace") +
+      '</option><option value="open"' +
+      (hasSearchWorkspace() ? "" : " selected") +
+      ">" +
+      label("Open Editors") +
+      "</option></select>" +
+      '<label for="include">' +
       label("Files to include") +
       '</label><input id="include" maxlength="1024" type="text" placeholder="**/*.md">' +
       '<label for="exclude">' +

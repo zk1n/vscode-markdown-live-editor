@@ -5,6 +5,8 @@ import { createLivePreviewEngine } from "../../src/webview/livePreview/LivePrevi
 import { runV02Geometry } from "./v02-geometry.js";
 import { runV02Stability } from "./v02-stability.js";
 
+declare const __WORKSPACE_SEARCH_CSS__: string;
+
 interface GeometryLineMetadata {
   readonly block: { readonly bottom: number; readonly height: number; readonly top: number };
   readonly coords: { readonly bottom: number; readonly top: number } | null;
@@ -136,6 +138,7 @@ if (new URLSearchParams(window.location.search).has("manual")) {
 } else run();
 
 async function runGeometryHarness(editor: EditorView): Promise<void> {
+  assertWorkspaceSearchResizeGrip();
   await animationFrame();
   editor.requestMeasure();
   await animationFrame();
@@ -190,6 +193,51 @@ async function runGeometryHarness(editor: EditorView): Promise<void> {
     ),
     phases,
   });
+}
+
+function assertWorkspaceSearchResizeGrip(): void {
+  // Chromium renders the native resizer and scrollbar corner apart from the
+  // textarea, so a DOM-only test cannot detect a return to its default glyph.
+  const host = document.createElement("div");
+  host.style.cssText = "width:288px;position:fixed;left:-500px;top:0;font:13px sans-serif";
+  const root = host.attachShadow({ mode: "open" });
+  const theme = document.createElement("style");
+  theme.textContent = __WORKSPACE_SEARCH_CSS__;
+  const container = document.createElement("div");
+  container.className = "query-input";
+  const query = document.createElement("textarea");
+  query.rows = 1;
+  const options = document.createElement("div");
+  options.className = "query-options";
+  options.textContent = "Aa  ab  .*";
+  container.append(query, options);
+  root.append(theme, container);
+  document.body.append(host);
+  try {
+    for (const [paper, ink] of [
+      ["rgb(35, 36, 37)", "rgb(160, 161, 162)"],
+      ["rgb(245, 246, 247)", "rgb(90, 91, 92)"],
+    ] as const) {
+      host.style.setProperty("--vscode-input-background", paper);
+      host.style.setProperty("--vscode-descriptionForeground", ink);
+      for (const overflowing of [false, true]) {
+        query.value = overflowing ? "one\ntwo\nthree\nfour\nfive" : "one";
+        const grip = getComputedStyle(query, "::-webkit-resizer");
+        const corner = getComputedStyle(query, "::-webkit-scrollbar-corner");
+        if (
+          getComputedStyle(query).resize !== "vertical" ||
+          query.scrollHeight > query.clientHeight !== overflowing ||
+          !grip.backgroundImage.includes(ink) ||
+          grip.backgroundSize !== "9px 9px" ||
+          corner.backgroundColor !== paper ||
+          query.getBoundingClientRect().right > options.getBoundingClientRect().left
+        )
+          throw new Error("Workspace search grip or corner does not match its input.");
+      }
+    }
+  } finally {
+    host.remove();
+  }
 }
 
 function measurePhase(editor: EditorView, name: string): GeometryPhaseResult {

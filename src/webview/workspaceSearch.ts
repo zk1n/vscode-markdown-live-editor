@@ -43,6 +43,7 @@ function setScope(): void {
   const workspace = scope.options[0];
   if (workspace) workspace.disabled = !hasWorkspace;
   scope.value = hasWorkspace && scopePreference !== "open" ? "workspace" : "open";
+  updateDetailsIndicator();
 }
 const replacePane = required("#replace-section", HTMLDetailsElement);
 const replacement = required("#replacement", HTMLInputElement);
@@ -253,10 +254,19 @@ function reset(): void {
   updateReplacementControls();
 }
 
-function schedule(): void {
+function updateDetailsIndicator(): void {
   detailsToggle.dataset["active"] = String(
-    Boolean(include.value.trim() || exclude.value.trim() || !ignore.checked),
+    Boolean(
+      include.value.trim() ||
+      exclude.value.trim() ||
+      !ignore.checked ||
+      (hasWorkspace && scope.value === "open"),
+    ),
   );
+}
+
+function schedule(): void {
+  updateDetailsIndicator();
   reset();
   if (!composing) saveForm();
   if (query.value && !composing) timer = setTimeout(run, 220);
