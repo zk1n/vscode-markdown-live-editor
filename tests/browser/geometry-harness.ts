@@ -113,10 +113,6 @@ const view = new EditorView({
   }),
 });
 
-// Keep --dump-dom Chromium alive while CodeMirror services the second
-// requestMeasure frame. The runner releases this loopback request as soon as
-// it receives the result beacon.
-void fetch("/__geometry-harness-hold").catch(() => undefined);
 const run = (): void => {
   void runGeometryHarness(view).catch((error: unknown) => {
     void publishResult({ error: String(error) });

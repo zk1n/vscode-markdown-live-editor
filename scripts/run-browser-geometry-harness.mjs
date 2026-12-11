@@ -12,7 +12,6 @@ let harnessResult = null;
 let resultResolver = null;
 let runErrorOutput = "";
 const requestLog = [];
-const holdResponses = [];
 
 if (isMainModule()) {
   await main();
@@ -29,10 +28,6 @@ async function main() {
   const server = createServer(async (request, response) => {
     const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
     requestLog.push(`${request.method ?? "GET"} ${pathname}`);
-    if (pathname === "/__geometry-harness-hold") {
-      holdResponses.push(response);
-      return;
-    }
     if (pathname === "/__geometry-harness-result") {
       if (request.method === "GET") {
         const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -44,7 +39,6 @@ async function main() {
         try {
           const payload = JSON.parse(encodedPayload);
           harnessResult = payload;
-          releaseHarnessHolds();
           if (resultResolver !== null) {
             resultResolver(payload);
             resultResolver = null;
@@ -62,7 +56,6 @@ async function main() {
       try {
         const payload = await parseJsonBody(request);
         harnessResult = payload;
-        releaseHarnessHolds();
         if (resultResolver !== null) {
           resultResolver(payload);
           resultResolver = null;
@@ -105,11 +98,10 @@ async function main() {
     // a one-shot profile, so disable that browser sandbox explicitly here.
     "--no-sandbox",
     "--disable-gpu",
-    "--dump-dom",
+    // Keep Blink on real frame timing. The page reports its result over loopback.
     "--no-first-run",
     "--no-default-browser-check",
     "--no-pings",
-    "--virtual-time-budget=5000",
     "--enable-logging=stderr",
     "--log-level=0",
     // Keep every fixture line inside the viewport so elementFromPoint can
@@ -433,12 +425,4 @@ function parseResultFromStdout(outputChunk) {
 
 function delay(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-
-function releaseHarnessHolds() {
-  for (const response of holdResponses.splice(0)) {
-    if (!response.destroyed && !response.writableEnded) {
-      response.writeHead(204).end();
-    }
-  }
 }
