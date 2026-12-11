@@ -21,6 +21,39 @@ function mountForm(hasWorkspace: boolean): void {
     '<button id="more" hidden></button>';
 }
 
+it("keeps keyboard undo and redo native to each search text field", async () => {
+  mountForm(true);
+  vi.stubGlobal("acquireVsCodeApi", () => ({
+    postMessage: vi.fn(),
+    getState: () => undefined,
+    setState: vi.fn(),
+  }));
+  await import("../../src/webview/workspaceSearch.js");
+
+  const forwarded = vi.fn();
+  const form = document.querySelector("#form");
+  expect(form).not.toBeNull();
+  form?.addEventListener("keydown", forwarded);
+  for (const selector of ["#query", "#replacement", "#include", "#exclude"]) {
+    const field = document.querySelector(selector);
+    expect(field).not.toBeNull();
+    for (const combo of [
+      { key: "z", ctrlKey: true },
+      { key: "y", ctrlKey: true },
+      { key: "Z", metaKey: true, shiftKey: true },
+    ]) {
+      const event = new KeyboardEvent("keydown", { ...combo, bubbles: true, cancelable: true });
+      field?.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+  }
+  expect(forwarded).not.toHaveBeenCalled();
+  document
+    .querySelector("#query")
+    ?.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }));
+  expect(forwarded).toHaveBeenCalledOnce();
+});
+
 it("defers IME queries, suppresses stale results and opens a matching ordinal", async () => {
   vi.useFakeTimers();
   mountForm(false);

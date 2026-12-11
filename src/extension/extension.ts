@@ -2,7 +2,8 @@ import * as vscode from "vscode";
 import { randomUUID } from "node:crypto";
 
 import {
-  decodeDiagnosticMode,
+  resolveExtensionDiagnosticMode,
+  type DiagnosticMode,
   recordsDiagnosticTrace,
 } from "../core/diagnostics/diagnosticMode.js";
 import { BoundedDiagnosticLog } from "../core/diagnostics/diagnosticLog.js";
@@ -46,10 +47,12 @@ const MARKDOWN_EDITOR_VIEW_TYPE = "vscodeMarkdownLiveEditor.editor";
 const OPEN_MARKDOWN_SETTINGS = "Open Markdown Settings";
 
 export function activate(context: vscode.ExtensionContext): void {
-  const diagnosticMode = decodeDiagnosticMode(
-    vscode.workspace
-      .getConfiguration("vscodeMarkdownLiveEditor")
-      .get<unknown>("developmentDiagnosticMode"),
+  const diagnosticMode = resolveExtensionDiagnosticMode(
+    context.extensionMode === vscode.ExtensionMode.Development,
+    () =>
+      vscode.workspace
+        .getConfiguration("vscodeMarkdownLiveEditor")
+        .get<unknown>("developmentDiagnosticMode"),
   );
   const diagnostics = createDiagnostics(diagnosticMode, context);
   const documentPort = new VscodeDocumentPort(diagnostics);
@@ -742,7 +745,7 @@ export function createDocumentChangeHandler(
 }
 
 function createDiagnostics(
-  mode: ReturnType<typeof decodeDiagnosticMode>,
+  mode: DiagnosticMode,
   context: vscode.ExtensionContext,
 ): BoundedDiagnosticLog {
   const output = recordsDiagnosticTrace(mode)

@@ -272,6 +272,21 @@ function schedule(): void {
   if (query.value && !composing) timer = setTimeout(run, 220);
 }
 
+// Keep browser text-field history out of VS Code's active-editor command routing.
+// Do not prevent the native caret/IME/history behavior of the input.
+for (const field of [query, replacement, include, exclude]) {
+  field.addEventListener("keydown", (event) => {
+    if (!(event instanceof KeyboardEvent)) return;
+    const key = event.key.toLowerCase();
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      (key === "z" || (key === "y" && !event.shiftKey))
+    )
+      event.stopPropagation();
+  });
+}
+
 query.addEventListener("compositionstart", () => {
   composing = true;
   reset();
