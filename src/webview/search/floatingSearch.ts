@@ -21,6 +21,7 @@ import { executeSearch, type SearchExecutor } from "./searchExecutor.js";
 import type { SearchMatch, SearchOptions, SearchResult } from "./searchPlan.js";
 import {
   clearWorkspaceSearchReveal,
+  demoteWorkspaceSearchReveal,
   revealSearchMatch,
   searchReveal,
   searchPresentation,
@@ -65,14 +66,15 @@ export const workspaceHighlights = StateField.define({
       }),
     ),
 });
-export const workspaceFindSelection = StateField.define({
-  create: () => false,
+export const workspaceFindSelection = StateField.define<"current" | "demoted" | undefined>({
+  create: () => undefined,
   update(value, transaction) {
     // Preserve real selection for editing/copy, but relinquish presentation on
     // any new selection (even reselecting the same text) or on editing.
-    let next = transaction.docChanged || transaction.selection !== undefined ? false : value;
+    let next = transaction.docChanged || transaction.selection !== undefined ? undefined : value;
     for (const effect of transaction.effects) {
-      if (effect.is(clearWorkspaceSearchReveal)) next = false;
+      if (effect.is(clearWorkspaceSearchReveal)) next = undefined;
+      if (effect.is(demoteWorkspaceSearchReveal) && next === "current") next = "demoted";
       if (effect.is(revealSearchMatch)) {
         const hit = effect.value;
         const { main, ranges } = transaction.newSelection;
@@ -81,14 +83,16 @@ export const workspaceFindSelection = StateField.define({
           ranges.length === 1 &&
           !main.empty &&
           main.from === hit.from &&
-          main.to === hit.to;
+          main.to === hit.to
+            ? "current"
+            : undefined;
       }
     }
     return next;
   },
   provide: (field) =>
     EditorView.editorAttributes.from(field, (ownsSelection): Record<string, string> =>
-      ownsSelection ? { class: "cm-workspace-find-selection" } : {},
+      ownsSelection ? { class: "cm-workspace-find-selection-" + ownsSelection } : {},
     ),
 });
 const BUSY_STATUS_DELAY_MS = 200;
@@ -805,7 +809,7 @@ export function createFloatingSearch(options: {
             "1px solid var(--vscode-editor-findMatchBorder, var(--vscode-contrastActiveBorder, var(--vscode-focusBorder, #007fd4)))",
           outlineOffset: "-1px",
         },
-        "&.cm-workspace-find-selection > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
+        "&.cm-workspace-find-selection-current > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, &.cm-workspace-find-selection-demoted:not(.cm-focused) > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
           { visibility: "hidden" },
       }),
     ],

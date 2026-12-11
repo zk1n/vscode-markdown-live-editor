@@ -87,6 +87,28 @@ export async function verifyWorkspaceSearch(
     const dirtyResult = results.find((file) => file.uri.toString() === dirty.toString());
     assert.ok(dirtyResult);
     const preview = new WorkspaceReplacePreview(worker, "live-workspace-search-preview-test");
+    const rightSource = await vscode.workspace.openTextDocument(
+      vscode.Uri.joinPath(directory, "ignored.txt"),
+    );
+    const leftSource = await vscode.workspace.openTextDocument(
+      vscode.Uri.joinPath(directory, "normal.md"),
+    );
+    await vscode.window.showTextDocument(rightSource, {
+      viewColumn: vscode.ViewColumn.Two,
+      preview: false,
+    });
+    const occupiedRight = vscode.window.tabGroups.all.find(
+      ({ viewColumn }) => viewColumn === vscode.ViewColumn.Two,
+    )?.activeTab;
+    await vscode.window.showTextDocument(leftSource, {
+      viewColumn: vscode.ViewColumn.One,
+      preview: false,
+    });
+    const occupiedLeft = vscode.window.tabGroups.all.find(
+      ({ viewColumn }) => viewColumn === vscode.ViewColumn.One,
+    )?.activeTab;
+    assert.ok(occupiedLeft);
+    assert.ok(occupiedRight);
     try {
       const shown = await preview.open(
         dirtyResult,
@@ -114,10 +136,25 @@ export async function verifyWorkspaceSearch(
         );
       assert.ok(tab?.input instanceof vscode.TabInputTextDiff);
       assert.notEqual(
-        tab.group,
-        vscode.window.tabGroups.activeTabGroup,
-        "Preview keeps original focused",
+        tab.group.viewColumn,
+        occupiedLeft.group.viewColumn,
+        "Preview may not cover the first visible file",
       );
+      assert.notEqual(
+        tab.group.viewColumn,
+        occupiedRight.group.viewColumn,
+        "Preview may not hide another visible file",
+      );
+      const leftInput = vscode.window.tabGroups.all.find(
+        ({ viewColumn }) => viewColumn === occupiedLeft.group.viewColumn,
+      )?.activeTab?.input;
+      const rightInput = vscode.window.tabGroups.all.find(
+        ({ viewColumn }) => viewColumn === occupiedRight.group.viewColumn,
+      )?.activeTab?.input;
+      assert.ok(leftInput instanceof vscode.TabInputText);
+      assert.ok(rightInput instanceof vscode.TabInputText);
+      assert.equal(leftInput.uri.toString(), leftSource.uri.toString());
+      assert.equal(rightInput.uri.toString(), rightSource.uri.toString());
       const left = await vscode.workspace.openTextDocument(tab.input.original);
       const right = await vscode.workspace.openTextDocument(tab.input.modified);
       assert.equal(left.getText(), "needle no match on disk");
@@ -127,6 +164,15 @@ export async function verifyWorkspaceSearch(
       await vscode.window.tabGroups.close(tab);
     } finally {
       preview.dispose();
+      const sources = vscode.window.tabGroups.all
+        .flatMap(({ tabs }) => tabs)
+        .filter(
+          ({ input }) =>
+            input instanceof vscode.TabInputText &&
+            (input.uri.toString() === leftSource.uri.toString() ||
+              input.uri.toString() === rightSource.uri.toString()),
+        );
+      if (sources.length) await vscode.window.tabGroups.close(sources);
     }
 
     const replaceQuery = {

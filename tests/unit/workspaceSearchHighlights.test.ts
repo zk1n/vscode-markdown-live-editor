@@ -92,11 +92,15 @@ it("paints the current workspace hit once and retains its editable selection", (
     }
     return classes.sort((left, right) => left[0] - right[0]);
   };
-  const paintSuppressed = (start: EditorState): boolean =>
+  const hasSelectionStyle = (
+    start: EditorState,
+    kind: "current" | "demoted" = "current",
+  ): boolean =>
     start
       .facet(EditorView.editorAttributes)
       .some(
-        (attrs) => typeof attrs !== "function" && attrs["class"] === "cm-workspace-find-selection",
+        (attrs) =>
+          typeof attrs !== "function" && attrs["class"] === "cm-workspace-find-selection-" + kind,
       );
 
   const selected = select(state, heading);
@@ -105,10 +109,12 @@ it("paints the current workspace hit once and retains its editable selection", (
     [8, 12, "cm-workspace-search-match"],
   ]);
   expect(selected.sliceDoc(selected.selection.main.from, selected.selection.main.to)).toBe("word");
-  expect(paintSuppressed(selected)).toBe(true);
-  expect(paintSuppressed(selected.update({ selection: { anchor: 0, head: 2 } }).state)).toBe(false);
+  expect(hasSelectionStyle(selected)).toBe(true);
+  expect(hasSelectionStyle(selected.update({ selection: { anchor: 0, head: 2 } }).state)).toBe(
+    false,
+  );
   expect(
-    paintSuppressed(
+    hasSelectionStyle(
       selected.update({ selection: { anchor: heading.from, head: heading.to } }).state,
     ),
   ).toBe(false);
@@ -122,9 +128,10 @@ it("paints the current workspace hit once and retains its editable selection", (
     [8, 12, "cm-workspace-search-match"],
   ]);
   expect(demoted.selection.eq(selected.selection)).toBe(true);
-  expect(paintSuppressed(demoted)).toBe(true);
+  expect(hasSelectionStyle(demoted)).toBe(false);
+  expect(hasSelectionStyle(demoted, "demoted")).toBe(true);
   expect(
-    paintSuppressed(demoted.update({ effects: clearWorkspaceSearchReveal.of(null) }).state),
+    hasSelectionStyle(demoted.update({ effects: clearWorkspaceSearchReveal.of(null) }).state),
   ).toBe(false);
   const moved = select(selected, body);
   expect(marked(moved)).toEqual([
@@ -135,5 +142,5 @@ it("paints the current workspace hit once and retains its editable selection", (
     effects: [clearWorkspaceSearchReveal.of(null), setWorkspaceSearchHighlights.of([])],
   }).state;
   expect(marked(reset)).toEqual([]);
-  expect(paintSuppressed(reset)).toBe(false);
+  expect(hasSelectionStyle(reset)).toBe(false);
 });

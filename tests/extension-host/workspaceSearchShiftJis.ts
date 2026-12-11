@@ -78,7 +78,13 @@ export async function verifyWorkspaceSearchShiftJis(
     assert.equal(await readHex(), BEFORE_BYTES);
 
     assert.equal(await preview.open(file, query, REPLACEMENT, false, signal), true);
-    diffTab = vscode.window.tabGroups.activeTabGroup.activeTab;
+    diffTab = vscode.window.tabGroups.all
+      .flatMap((group) => group.tabs)
+      .find(
+        ({ input }) =>
+          input instanceof vscode.TabInputTextDiff &&
+          input.modified.scheme === "live-workspace-search-cp932-test",
+      );
     assert.ok(diffTab?.input instanceof vscode.TabInputTextDiff);
     const left = await vscode.workspace.openTextDocument(diffTab.input.original);
     const right = await vscode.workspace.openTextDocument(diffTab.input.modified);

@@ -62,6 +62,8 @@ export class WorkspaceReplacePreview
       signal.throwIfAborted();
       if (document.version !== version || document.isClosed || planned.kind !== "preview")
         return false;
+      const previewColumn = this.previewColumn();
+      if (previewColumn === undefined) return false;
       const token = randomUUID();
       const name = posix.basename(file.uri.path);
       const before = vscode.Uri.from({
@@ -82,13 +84,26 @@ export class WorkspaceReplacePreview
         before,
         after,
         vscode.l10n.t("{0}: Replace Preview", name),
-        // A preview must not hide the Live controller that approves the write.
-        { preview: true, viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
+        { preview: true, viewColumn: previewColumn, preserveFocus: true },
       );
       return true;
     } finally {
       matcher.dispose();
     }
+  }
+
+  private previewColumn(): vscode.ViewColumn | undefined {
+    const { all } = vscode.window.tabGroups;
+    const group =
+      all.find(({ activeTab }) => {
+        const input = activeTab?.input;
+        return input instanceof vscode.TabInputTextDiff && input.modified.scheme === this.scheme;
+      }) ?? all.find(({ tabs }) => tabs.length === 0);
+    if (group) return group.viewColumn;
+    // Beside can reuse an occupied group, hiding a Live controller needed for
+    // this replacement (including other files in Replace All). Use a new column.
+    const last: vscode.ViewColumn = Math.max(0, ...all.map(({ viewColumn }) => viewColumn));
+    return last < vscode.ViewColumn.Nine ? last + 1 : undefined;
   }
 
   dispose(): void {
