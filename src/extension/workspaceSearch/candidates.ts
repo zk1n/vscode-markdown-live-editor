@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
 export interface CandidateScope {
@@ -47,10 +48,19 @@ export async function* findCandidates(
   signal.throwIfAborted();
   const child = spawn(binary, candidateArgs(scope), {
     cwd: scope.cwd,
-    stdio: ["ignore", "pipe", "ignore"],
+    stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
     shell: false,
   });
+  // ripgrep reports a skipped cycle as exit 2 even when other files were listed.
+  // Do not mistake unrelated (possibly incomplete) listings for that case.
+  const errors = { loop: false, other: false };
+  const diagnostics = createInterface({ input: child.stderr, crlfDelay: Infinity });
+  diagnostics.on("line", (line) => {
+    if (line.startsWith("rg: File system loop found: ")) errors.loop = true;
+    else if (line.trim()) errors.other = true;
+  });
+  const diagnosticsDone = new Promise<void>((done) => diagnostics.once("close", done));
   let failure: Error | undefined;
   const finished = new Promise<number | null>((done) => {
     child.once("error", (error) => {
@@ -86,13 +96,16 @@ export async function* findCandidates(
       if (pending.length > 65536) throw new Error("Invalid ripgrep file listing");
     }
     const code = await finished;
+    await diagnosticsDone;
     signal.throwIfAborted();
     if (failure !== undefined) throw failure;
-    if ((code !== 0 && code !== 1) || pending.length !== 0)
+    const cyclesOnly = scope.follow && code === 2 && errors.loop && !errors.other;
+    if ((code !== 0 && code !== 1 && !cyclesOnly) || pending.length !== 0)
       throw new Error("ripgrep could not finish listing files");
   } finally {
     signal.removeEventListener("abort", abort);
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await finished;
+    diagnostics.close();
   }
 }

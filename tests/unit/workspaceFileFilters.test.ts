@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { normalize, resolve } from "node:path";
 import { candidateArgs, candidatePath } from "../../src/extension/workspaceSearch/candidates.js";
+import {
+  conditionalExcludeSiblings,
+  configuredExcludes,
+} from "../../src/extension/workspaceSearch/configuredExcludes.js";
 import { createPathFilter, splitGlobs } from "../../src/extension/workspaceSearch/pathFilters.js";
 
 describe("workspace file filtering", () => {
@@ -24,6 +28,29 @@ describe("workspace file filtering", () => {
     const accept = createPathFilter({ include: "./second/docs", exclude: "" });
     expect(accept("docs/test.md", "first")).toBe(false);
     expect(accept("docs/test.md", "second")).toBe(true);
+  });
+  it("keeps folder settings literal and lets search.exclude override files.exclude", () => {
+    const settings = configuredExcludes(
+      { "nested/*.md": true, "**/*.js": { when: "$(basename).ts" }, "**/dist": true },
+      { "nested/*.md": false, "**/*.js": { when: "$(basename).tsx" } },
+    );
+    expect(settings.globs).toEqual(["!**/dist", "!**/dist/**"]);
+    expect(conditionalExcludeSiblings("nested/file.test.js", settings.conditional)).toEqual([
+      "file.test.tsx",
+    ]);
+  });
+  it("uses an exact sibling name without treating it as a path", () => {
+    const settings = configuredExcludes(
+      {},
+      {
+        "source/*.md": { when: "$(basename).txt" },
+        "**/*.md": { when: "../$(basename).txt" },
+      },
+    );
+    expect(conditionalExcludeSiblings("source/file$&.md", settings.conditional)).toEqual([
+      "file$&.txt",
+    ]);
+    expect(conditionalExcludeSiblings("nested/source/file.md", settings.conditional)).toEqual([]);
   });
   it("never lets a candidate path escape the enumerated lexical root", () => {
     const root = resolve("source");

@@ -3,8 +3,12 @@ import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { boundedDocumentText } from "./fileSource.js";
 import { WorkspaceMatcher } from "./matcher.js";
-import { resolveWorkspaceFile, sourceFingerprint } from "./searchSnapshot.js";
-import type { WorkspaceQuery, SearchFileResult } from "./searchWorkspace.js";
+import { sourceFingerprint } from "./searchSnapshot.js";
+import {
+  resolveSearchResultFile,
+  type WorkspaceQuery,
+  type SearchFileResult,
+} from "./searchWorkspace.js";
 
 const SCHEME = "live-workspace-search-preview";
 
@@ -36,11 +40,7 @@ export class WorkspaceReplacePreview
     const matcher = new WorkspaceMatcher(this.workerPath);
     try {
       signal.throwIfAborted();
-      if (
-        !query.openOnly &&
-        (await resolveWorkspaceFile(file.uri.fsPath, file.realRoots)) === undefined
-      )
-        return false;
+      if (!query.openOnly && (await resolveSearchResultFile(file)) === undefined) return false;
       signal.throwIfAborted();
       const document = await vscode.workspace.openTextDocument(file.uri);
       const version = document.version;

@@ -13,6 +13,7 @@ import {
 } from "../../src/core/sync/documentSyncCoordinator.js";
 import { PROTOCOL_VERSION, type HostToWebviewMessage } from "../../src/protocol/messages.js";
 import { VscodeDocumentPort } from "../../src/extension/sync/VscodeDocumentPort.js";
+import { verifyWorkspaceSearch } from "./v02WorkspaceSearch.js";
 import { verifyV02Interaction } from "./v02Interaction.js";
 import { verifyV02ImageLifecycle } from "./v02ImageLifecycle.js";
 import { run as verifyU4Links } from "./u4Links.js";
@@ -40,10 +41,12 @@ export async function run(): Promise<void> {
     await verifyV02Interaction(workspaceFolder.uri);
     return;
   }
+  await verifyExplicitShiftJisSave(workspaceFolder.uri);
   await verifyV02TextDocumentBoundary(workspaceFolder.uri);
   await verifyV02Interaction(workspaceFolder.uri);
   await verifyV02ImageLifecycle(workspaceFolder.uri);
   await verifyU6SettingsAndCommands(workspaceFolder.uri);
+  await verifyWorkspaceSearch(extension.extensionUri);
 }
 
 /**
@@ -100,6 +103,33 @@ export async function verifyV02TextDocumentBoundary(workspaceUri: vscode.Uri): P
     );
     await verifyLineEnding(documentUri, lineEnding, states);
   }
+}
+
+async function verifyExplicitShiftJisSave(workspaceUri: vscode.Uri): Promise<void> {
+  const uri = vscode.Uri.joinPath(workspaceUri, "explicit-shiftjis-save.md");
+  const original = Buffer.from("93fa967b8cea0d0a", "hex");
+  const expected = Buffer.from("93fa967b8cea210d0a", "hex");
+  await vscode.workspace.fs.writeFile(uri, original);
+  const document = await vscode.workspace.openTextDocument(uri, { encoding: "shiftjis" });
+  assert.equal(document.encoding, "shiftjis");
+  assert.equal(document.eol, vscode.EndOfLine.CRLF);
+  assert.equal(document.getText(), "\u65e5\u672c\u8a9e\r\n");
+
+  const port = new VscodeDocumentPort();
+  const edited = await port.replaceDocument(
+    uri.toString(),
+    document.version,
+    "\u65e5\u672c\u8a9e!\n",
+  );
+  assert.equal(edited.kind, "applied");
+  assert.equal(document.isDirty, true);
+  assert.deepEqual(Buffer.from(await vscode.workspace.fs.readFile(uri)), original);
+  const saved = await port.saveDocument(uri.toString());
+  assert.equal(document.isDirty, false);
+  assert.deepEqual(Buffer.from(await vscode.workspace.fs.readFile(uri)), expected);
+  assert.equal(saved.kind, "applied", saved.kind === "rejected" ? saved.note : undefined);
+  assert.equal(saved.snapshot.text, "\u65e5\u672c\u8a9e!\n");
+  console.log("V02_EXPLICIT_SHIFTJIS_SAVE_PASS");
 }
 
 async function verifyLineEnding(
