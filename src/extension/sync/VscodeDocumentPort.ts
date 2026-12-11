@@ -1,5 +1,4 @@
 import * as vscode from "vscode";
-import { TextDecoder } from "node:util";
 
 import { disabledDiagnosticLog, type DiagnosticLog } from "../../core/diagnostics/diagnosticLog.js";
 import { textFingerprint } from "../../core/diagnostics/textFingerprint.js";
@@ -244,11 +243,20 @@ export class VscodeDocumentPort implements DocumentPort {
     this.savesInProgress.add(documentUri);
     try {
       const saved = await document.save();
-      const snapshot = await this.readDocument(documentUri);
-      const diskText = await this.readDiskText(document);
+      const persisted = this.snapshot(document);
+      // Verify with the active document's encoding, including per-file overrides.
+      const encoding = document.encoding;
+      const bytes = await vscode.workspace.fs.readFile(document.uri);
+      const diskText = toProtocolText(await vscode.workspace.decode(bytes, { encoding }));
+      const snapshot = this.snapshot(document);
+      const authorityStable =
+        !document.isClosed &&
+        document.encoding === encoding &&
+        snapshot.documentVersion === persisted.documentVersion;
       const clean = !document.isDirty;
       const diskMatches = diskText === snapshot.text;
       this.diagnostics.record("port.save.result", {
+        authorityStable,
         authorityTextLength: snapshot.text.length,
         authorityTextFingerprint: textFingerprint(snapshot.text),
         clean,
@@ -261,7 +269,7 @@ export class VscodeDocumentPort implements DocumentPort {
         saved,
         textLength: snapshot.text.length,
       });
-      if (clean && diskMatches) {
+      if (clean && diskMatches && authorityStable) {
         // `TextDocument.save()` can complete after another save has already
         // made the document clean. The persistent postcondition, rather than
         // its boolean alone, decides whether this FIFO Save barrier succeeded.
@@ -271,7 +279,9 @@ export class VscodeDocumentPort implements DocumentPort {
       return {
         kind: "rejected",
         snapshot,
-        note: saveFailureNote(saved, clean, diskMatches),
+        note: authorityStable
+          ? saveFailureNote(saved, clean, diskMatches)
+          : "The authoritative TextDocument changed while verifying Save.",
       };
     } finally {
       this.savesInProgress.delete(documentUri);
@@ -356,11 +366,6 @@ export class VscodeDocumentPort implements DocumentPort {
       documentVersion: document.version,
       text: toProtocolText(document.getText()),
     };
-  }
-
-  private async readDiskText(document: vscode.TextDocument): Promise<string> {
-    const bytes = await vscode.workspace.fs.readFile(document.uri);
-    return toProtocolText(new TextDecoder().decode(bytes));
   }
 
   private rejected(document: vscode.TextDocument, note: string): Promise<DocumentPortResult> {

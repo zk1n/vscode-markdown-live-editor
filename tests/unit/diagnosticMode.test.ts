@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   decodeDiagnosticMode,
   recordsDiagnosticTrace,
+  resolveExtensionDiagnosticMode,
   usesBarrierKeymap,
   usesDocumentSync,
   usesLivePreview,
@@ -13,6 +14,14 @@ describe("development diagnostic modes", () => {
   it("fails closed to normal editing for an invalid configuration value", () => {
     expect(decodeDiagnosticMode(undefined)).toBe("off");
     expect(decodeDiagnosticMode("unexpected")).toBe("off");
+  });
+
+  it("does not read workspace settings to choose runtime modes outside development", () => {
+    const readSetting = vi.fn(() => "raw-cm6");
+    expect(resolveExtensionDiagnosticMode(false, readSetting)).toBe("off");
+    expect(readSetting).not.toHaveBeenCalled();
+    expect(resolveExtensionDiagnosticMode(true, readSetting)).toBe("raw-cm6");
+    expect(readSetting).toHaveBeenCalledOnce();
   });
 
   it("keeps the A1 through A4 layer boundaries explicit", () => {

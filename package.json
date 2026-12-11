@@ -2,7 +2,7 @@
   "name": "vscode-markdown-live-editor",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
   "license": "MIT",
   "publisher": "zcw",
@@ -22,6 +22,11 @@
   "files": [
     "dist/extension.cjs",
     "dist/webview.js",
+    "dist/workspace-match.cjs",
+    "dist/workspace-search.js",
+    "dist/workspace-search.css",
+    "dist/workspace-search.svg",
+    "dist/search-bin/**",
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
@@ -35,7 +40,8 @@
     "onCommand:vscodeMarkdownLiveEditor.undo",
     "onCommand:vscodeMarkdownLiveEditor.redo",
     "onCustomEditor:vscodeMarkdownLiveEditor.editor",
-    "onView:vscodeMarkdownLiveEditor.markdownOutline"
+    "onView:vscodeMarkdownLiveEditor.markdownOutline",
+    "onView:vscodeMarkdownLiveEditor.workspaceSearch"
   ],
   "contributes": {
     "configurationDefaults": {
@@ -63,7 +69,116 @@
           "default": "",
           "scope": "window",
           "restricted": true,
+          "editPresentation": "multilineText",
           "markdownDescription": "%configuration.customCss.markdownDescription%"
+        },
+        "vscodeMarkdownLiveEditor.wordWrap": {
+          "type": "string",
+          "enum": [
+            "on",
+            "off",
+            "follow"
+          ],
+          "default": "on",
+          "scope": "resource",
+          "markdownDescription": "%configuration.wordWrap.markdownDescription%"
+        },
+        "vscodeMarkdownLiveEditor.lineNumbers": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "markdownDescription": "%configuration.lineNumbers.markdownDescription%"
+        },
+        "vscodeMarkdownLiveEditor.minimapEnabled": {
+          "type": [
+            "boolean",
+            "string"
+          ],
+          "enum": [
+            true,
+            false,
+            "follow"
+          ],
+          "default": "follow",
+          "scope": "resource",
+          "markdownDescription": "%configuration.minimapEnabled.markdownDescription%"
+        },
+        "vscodeMarkdownLiveEditor.minimapSlider": {
+          "type": "string",
+          "enum": [
+            "mouseover",
+            "always"
+          ],
+          "default": "mouseover",
+          "scope": "resource",
+          "markdownDescription": "%configuration.minimapSlider.markdownDescription%"
+        },
+        "vscodeMarkdownLiveEditor.linkHoverDelay": {
+          "type": "number",
+          "minimum": 100,
+          "maximum": 2000,
+          "default": 300,
+          "scope": "resource",
+          "markdownDescription": "%configuration.linkHoverDelay.markdownDescription%"
+        },
+        "vscodeMarkdownLiveEditor.tableMinWidth": {
+          "type": "number",
+          "minimum": 3,
+          "maximum": 16,
+          "default": 4.75,
+          "scope": "resource",
+          "markdownDescription": "%configuration.tableMinWidth.markdownDescription%"
+        },
+        "vscodeMarkdownLiveEditor.tableMaxWidth": {
+          "type": "number",
+          "minimum": 8,
+          "maximum": 100,
+          "default": 32,
+          "scope": "resource",
+          "markdownDescription": "%configuration.tableMaxWidth.markdownDescription%"
+        },
+        "vscodeMarkdownLiveEditor.tableBandSize": {
+          "type": "number",
+          "minimum": 10,
+          "maximum": 28,
+          "default": 18,
+          "scope": "resource",
+          "markdownDescription": "%configuration.tableBandSize.markdownDescription%"
+        },
+        "vscodeMarkdownLiveEditor.compactSpacing": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "markdownDescription": "%configuration.compactSpacing.markdownDescription%"
+        },
+        "vscodeMarkdownLiveEditor.structuralGap": {
+          "type": "number",
+          "minimum": 2,
+          "maximum": 32,
+          "default": 6,
+          "scope": "resource",
+          "markdownDescription": "%configuration.structuralGap.markdownDescription%"
+        },
+        "vscodeMarkdownLiveEditor.imageKeepHeight": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "markdownDescription": "%configuration.imageKeepHeight.markdownDescription%"
+        },
+        "vscodeMarkdownLiveEditor.allowRemoteImages": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "restricted": true,
+          "markdownDescription": "%configuration.allowRemoteImages.markdownDescription%"
+        },
+        "vscodeMarkdownLiveEditor.attachmentFolder": {
+          "type": "string",
+          "default": "attachments",
+          "scope": "resource",
+          "restricted": true,
+          "pattern": "^[^/\\\\:]{1,80}$",
+          "markdownDescription": "%configuration.attachmentFolder.markdownDescription%"
         }
       }
     },
@@ -83,28 +198,114 @@
       {
         "command": "vscodeMarkdownLiveEditor.redo",
         "title": "%command.redo%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.find",
+        "title": "%command.find%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.replace",
+        "title": "%command.replace%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.insert-table",
+        "title": "%command.insert-table%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.insert-image",
+        "title": "%command.insert-image%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.returnToLive",
+        "title": "%command.returnToLive%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.openSettings",
+        "title": "%command.openSettings%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.openKeyboardShortcuts",
+        "title": "%command.openKeyboardShortcuts%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.table-row-add",
+        "title": "%command.table-row-add%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.table-row-delete",
+        "title": "%command.table-row-delete%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.table-column-add",
+        "title": "%command.table-column-add%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.table-column-delete",
+        "title": "%command.table-column-delete%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.table-align-left",
+        "title": "%command.table-align-left%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.table-align-center",
+        "title": "%command.table-align-center%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.table-align-right",
+        "title": "%command.table-align-right%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.table-source",
+        "title": "%command.table-source%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.image-source",
+        "title": "%command.image-source%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.findInWorkspace",
+        "title": "%workspaceSearch.command%"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.previewReplaceInWorkspace",
+        "title": "%workspaceSearch.previewCommand%"
       }
     ],
     "keybindings": [
       {
-        "command": "vscodeMarkdownLiveEditor.undo",
-        "key": "ctrl+z",
-        "mac": "cmd+z",
-        "when": "activeCustomEditorId == vscodeMarkdownLiveEditor.editor"
+        "command": "vscodeMarkdownLiveEditor.find",
+        "key": "ctrl+f",
+        "mac": "cmd+f",
+        "when": "activeCustomEditorId == vscodeMarkdownLiveEditor.editor && webviewFocus"
       },
       {
-        "command": "vscodeMarkdownLiveEditor.redo",
-        "key": "ctrl+y",
-        "when": "activeCustomEditorId == vscodeMarkdownLiveEditor.editor"
+        "command": "vscodeMarkdownLiveEditor.replace",
+        "key": "ctrl+h",
+        "mac": "cmd+alt+f",
+        "when": "activeCustomEditorId == vscodeMarkdownLiveEditor.editor && webviewFocus"
       },
       {
-        "command": "vscodeMarkdownLiveEditor.redo",
-        "key": "ctrl+shift+z",
-        "mac": "cmd+shift+z",
-        "when": "activeCustomEditorId == vscodeMarkdownLiveEditor.editor"
+        "command": "vscodeMarkdownLiveEditor.findInWorkspace",
+        "key": "ctrl+shift+f",
+        "mac": "cmd+shift+f",
+        "when": "activeCustomEditorId == vscodeMarkdownLiveEditor.editor && webviewFocus"
+      },
+      {
+        "command": "vscodeMarkdownLiveEditor.previewReplaceInWorkspace",
+        "key": "ctrl+shift+h",
+        "mac": "cmd+shift+h",
+        "when": "activeCustomEditorId == vscodeMarkdownLiveEditor.editor && webviewFocus"
       }
     ],
     "menus": {
+      "editor/title": [
+        {
+          "command": "vscodeMarkdownLiveEditor.returnToLive",
+          "when": "editorLangId == markdown && activeCustomEditorId != vscodeMarkdownLiveEditor.editor",
+          "group": "navigation@10"
+        }
+      ],
       "menubar/edit": [
         {
           "command": "vscodeMarkdownLiveEditor.undo",
@@ -115,6 +316,43 @@
           "command": "vscodeMarkdownLiveEditor.redo",
           "when": "activeCustomEditorId == vscodeMarkdownLiveEditor.editor",
           "group": "1_do@2"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "vscodeMarkdownLiveEditor.table-align-left",
+          "when": "webviewId == vscodeMarkdownLiveEditor.editor && webviewSection == markdown-table && markdownContextEditable",
+          "group": "markdown@4"
+        },
+        {
+          "command": "vscodeMarkdownLiveEditor.table-align-center",
+          "when": "webviewId == vscodeMarkdownLiveEditor.editor && webviewSection == markdown-table && markdownContextEditable",
+          "group": "markdown@5"
+        },
+        {
+          "command": "vscodeMarkdownLiveEditor.table-align-right",
+          "when": "webviewId == vscodeMarkdownLiveEditor.editor && webviewSection == markdown-table && markdownContextEditable",
+          "group": "markdown@6"
+        },
+        {
+          "command": "vscodeMarkdownLiveEditor.table-source",
+          "when": "webviewId == vscodeMarkdownLiveEditor.editor && webviewSection == markdown-table",
+          "group": "markdown@7"
+        },
+        {
+          "command": "vscodeMarkdownLiveEditor.image-source",
+          "when": "webviewId == vscodeMarkdownLiveEditor.editor && webviewSection == markdown-image",
+          "group": "markdown@8"
+        },
+        {
+          "command": "vscodeMarkdownLiveEditor.insert-table",
+          "when": "webviewId == vscodeMarkdownLiveEditor.editor && webviewSection != markdown-table && webviewSection != markdown-image",
+          "group": "markdown-insert"
+        },
+        {
+          "command": "vscodeMarkdownLiveEditor.insert-image",
+          "when": "webviewId == vscodeMarkdownLiveEditor.editor && webviewSection != markdown-table && (webviewSection != markdown-image || markdownContextEditable)",
+          "group": "markdown-insert"
         }
       ]
     },
@@ -137,6 +375,22 @@
           "name": "%view.markdownOutline.name%",
           "contextualTitle": "%view.markdownOutline.contextualTitle%"
         }
+      ],
+      "vscodeMarkdownLiveEditorWorkspace": [
+        {
+          "id": "vscodeMarkdownLiveEditor.workspaceSearch",
+          "type": "webview",
+          "name": "%workspaceSearch.title%"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "vscodeMarkdownLiveEditorWorkspace",
+          "title": "%workspaceSearch.title%",
+          "icon": "dist/workspace-search.svg"
+        }
       ]
     }
   },
@@ -151,9 +405,19 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:browser-geometry": "node ./scripts/build-browser-geometry-harness.mjs && node ./scripts/run-browser-geometry-harness.mjs",
+    "test:extension-host:v02": "npm run build && node ./scripts/run-extension-host-tests.mjs --v02",
     "test:extension-host": "npm run build && node ./scripts/run-extension-host-tests.mjs",
     "check": "npm run typecheck && npm run lint && npm run test && npm run build && npm run format:check",
-    "package:vsix": "npm run build && node ./scripts/package-vsix.mjs"
+    "package:vsix": "npm run build && node ./scripts/package-vsix.mjs",
+    "package:vsix:review": "npm run build && node ./scripts/package-vsix.mjs --review",
+    "package:vsix:ux-review": "npm run build && node ./scripts/package-vsix.mjs --ux-review",
+    "package:vsix:ux-stability-review": "npm run build && node ./scripts/package-vsix.mjs --ux-stability-review",
+    "package:vsix:ux-interaction-review": "npm run build && node ./scripts/package-vsix.mjs --ux-interaction-review",
+    "package:vsix:ux-fourth-review": "npm run build && node ./scripts/package-vsix.mjs --ux-fourth-review",
+    "package:vsix:ux-fifth-review": "npm run build && node ./scripts/package-vsix.mjs --ux-fifth-review",
+    "package:vsix:ux-sixth-review": "npm run build && node ./scripts/package-vsix.mjs --ux-sixth-review",
+    "package:vsix:ux-seventh-review": "npm run build && node ./scripts/package-vsix.mjs --ux-seventh-review",
+    "package:all": "npm run build && node ./scripts/package-all-vsix.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "6.11.0",
@@ -161,12 +425,15 @@
     "@codemirror/language": "6.12.4",
     "@codemirror/search": "6.7.1",
     "@codemirror/state": "6.7.1",
-    "@codemirror/view": "6.43.10"
+    "@codemirror/view": "6.43.10",
+    "picomatch": "4.0.7"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",
     "@types/node": "24.13.3",
+    "@types/picomatch": "4.0.3",
     "@types/vscode": "1.120.0",
+    "@vscode/ripgrep": "1.18.0",
     "@vscode/test-electron": "3.1.0",
     "@vscode/vsce": "3.9.2",
     "esbuild": "0.28.2",

@@ -27,6 +27,7 @@ export interface MarkdownEditorStateReport {
   readonly composing: boolean;
   readonly recoveryActive: boolean;
   readonly barrierActive: boolean;
+  readonly pendingSourceEdits?: boolean;
   readonly insertSpaces: boolean;
   readonly tabSize: number;
   readonly indentSize?: number;

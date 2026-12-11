@@ -50,14 +50,16 @@ function activateLatestController(text: string, documentVersion = 1, nextSequenc
 async function createController(
   text = "- ",
   diagnosticMode = "off",
+  onPersist?: (state: unknown) => void,
 ): Promise<{
   readonly content: HTMLElement;
   readonly view: EditorView;
 }> {
-  vi.stubGlobal("acquireVsCodeApi", (): { postMessage(message: PostedMessage): void } => ({
+  vi.stubGlobal("acquireVsCodeApi", () => ({
     postMessage(message: PostedMessage): void {
       messages.push(message);
     },
+    setState: onPersist,
   }));
   document.body.innerHTML = `
     <main id="editor-root"></main>
@@ -557,6 +559,42 @@ describe("MarkdownWebviewController M10 presentation controls", () => {
     expect(view.state.selection.main).toMatchObject({ anchor: 3, head: 3 });
   });
 
+  it("does not move focus from another input after a history acknowledgement", async () => {
+    const { view } = await createController("abc", "off");
+    const identity = latestControllerIdentity();
+    view.focus();
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          kind: "editor-command",
+          protocolVersion: PROTOCOL_VERSION,
+          ...identity,
+          requestId: "history-input",
+          documentVersion: 1,
+          command: "redo",
+        },
+      }),
+    );
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.focus();
+    acknowledge("redo", 1, 2, "abcd");
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          kind: "restore-history-focus",
+          protocolVersion: PROTOCOL_VERSION,
+          ...identity,
+          requestId: "history-input",
+          documentVersion: 2,
+          operation: "redo",
+        },
+      }),
+    );
+    expect(document.activeElement).toBe(input);
+    expect(view.state.doc.toString()).toBe("abcd");
+  });
+
   it("restores a blurred Redo selection only after its matching acknowledgement", async () => {
     const { content, view } = await createController("abc", "off");
     const identity = latestControllerIdentity();
@@ -870,11 +908,12 @@ describe("MarkdownWebviewController Live Preview source integrity", () => {
     expect(editMessages()).toHaveLength(1);
   });
 
-  it("preserves a generic markdown source line-boundary matrix for forward and backward line join", async () => {
-    for (const leftFixture of markdownLineJoinLeftLines) {
-      for (const prefix of markdownLineJoinPrefixes) {
+  it.each(markdownLineJoinPrefixes)(
+    "preserves Markdown across forward and backward line joins with a $label prefix",
+    async ({ prefix }) => {
+      for (const leftFixture of markdownLineJoinLeftLines) {
         for (const syntaxFixture of markdownLineJoinFixtures) {
-          const rightLine = `${prefix.prefix}${syntaxFixture.markdown}`;
+          const rightLine = prefix + syntaxFixture.markdown;
           await expectLineBoundaryJoinFixture({
             leftLine: leftFixture.markdown,
             rightLine,
@@ -887,8 +926,8 @@ describe("MarkdownWebviewController Live Preview source integrity", () => {
           });
         }
       }
-    }
-  });
+    },
+  );
 
   it("preserves the join after a marker delete before Backspace", async () => {
     for (const leftFixture of markdownLineJoinLeftLines) {
@@ -1285,37 +1324,69 @@ describe("MarkdownWebviewController recovery", () => {
     ]);
   });
 
-  it("preserves restored unconfirmed local text and selection when host authority differs", async () => {
-    const persisted = {
-      protocolVersion: PROTOCOL_VERSION,
-      documentUri: "file:///composition.md",
-      sessionId: "session-a",
-      authorityText: "old authority",
-      localText: "protected local",
-      selectionAnchor: 3,
-      selectionHead: 9,
-      recoveryActive: false,
-    };
-    let savedState: unknown;
-    vi.stubGlobal(
-      "acquireVsCodeApi",
-      (): {
-        getState(): unknown;
-        postMessage(message: PostedMessage): void;
-        setState(value: unknown): void;
-      } => ({
-        getState(): unknown {
-          return persisted;
-        },
-        postMessage(message: PostedMessage): void {
-          messages.push(message);
-        },
-        setState(value: unknown): void {
-          savedState = value;
-        },
-      }),
-    );
-    document.body.innerHTML = `
+  it.each([
+    {
+      label: "adopts a newer host snapshot when all restored changes were confirmed",
+      restoredAuthority: "protected local",
+      wasInRecovery: false,
+      hasUnconfirmedEdits: false,
+      expectsRecovery: false,
+    },
+    {
+      label: "retains the legacy guard when older persisted state did not track acknowledgements",
+      restoredAuthority: "protected local",
+      wasInRecovery: false,
+      hasUnconfirmedEdits: undefined,
+      expectsRecovery: true,
+    },
+    {
+      label: "preserves unsent text and selection when the host authority differs",
+      restoredAuthority: "old authority",
+      wasInRecovery: false,
+      hasUnconfirmedEdits: false,
+      expectsRecovery: true,
+    },
+    {
+      label: "preserves text and selection when recovery was already active",
+      restoredAuthority: "protected local",
+      wasInRecovery: true,
+      hasUnconfirmedEdits: false,
+      expectsRecovery: true,
+    },
+  ])(
+    "$label",
+    async ({ restoredAuthority, wasInRecovery, hasUnconfirmedEdits, expectsRecovery }) => {
+      const persisted = {
+        protocolVersion: PROTOCOL_VERSION,
+        documentUri: "file:///composition.md",
+        sessionId: "session-a",
+        authorityText: restoredAuthority,
+        localText: "protected local",
+        selectionAnchor: 3,
+        selectionHead: 9,
+        recoveryActive: wasInRecovery,
+        ...(hasUnconfirmedEdits === undefined ? {} : { hasUnconfirmedEdits }),
+      };
+      let savedState: unknown;
+      vi.stubGlobal(
+        "acquireVsCodeApi",
+        (): {
+          getState(): unknown;
+          postMessage(message: PostedMessage): void;
+          setState(value: unknown): void;
+        } => ({
+          getState(): unknown {
+            return persisted;
+          },
+          postMessage(message: PostedMessage): void {
+            messages.push(message);
+          },
+          setState(value: unknown): void {
+            savedState = value;
+          },
+        }),
+      );
+      document.body.innerHTML = `
       <main id="editor-root"></main>
       <div id="editor-status" hidden></div>
       <script id="markdown-live-editor-bootstrap" type="application/json">
@@ -1323,23 +1394,156 @@ describe("MarkdownWebviewController recovery", () => {
       </script>
     `;
 
-    await import("../../src/webview/editor.js");
-    activateLatestController("host authority", 9, 133);
-    const content = document.querySelector<HTMLElement>(".cm-content");
-    const view = content === null ? null : EditorView.findFromDOM(content);
+      await import("../../src/webview/editor.js");
+      activateLatestController("host authority", 9, 133);
+      const content = document.querySelector<HTMLElement>(".cm-content");
+      const view = content === null ? null : EditorView.findFromDOM(content);
 
-    expect(view?.state.doc.toString()).toBe("protected local");
-    expect(view?.state.selection.main).toMatchObject({ anchor: 3, head: 9 });
-    expect(document.getElementById("editor-status")?.hidden).toBe(false);
-    expect(document.getElementById("editor-status")?.textContent).toContain(
-      "local text remains visible",
-    );
-    expect(editMessages()).toHaveLength(0);
-    expect(savedState).toMatchObject({
-      authorityText: "host authority",
-      localText: "protected local",
-      recoveryActive: true,
+      expect(view?.state.doc.toString()).toBe(
+        expectsRecovery ? "protected local" : "host authority",
+      );
+      expect(content?.getAttribute("contenteditable")).toBe(expectsRecovery ? "false" : "true");
+      const status = document.getElementById("editor-status");
+      expect(status?.hidden).toBe(!expectsRecovery);
+      if (expectsRecovery) {
+        expect(view?.state.selection.main).toMatchObject({ anchor: 3, head: 9 });
+        expect(status?.textContent).toContain("local text remains visible");
+        const showCopy = status?.querySelector<HTMLButtonElement>("button");
+        expect(showCopy?.textContent).toBe("Show local text to copy");
+        showCopy?.click();
+        const copySource = status?.querySelector("textarea");
+        expect(copySource?.value).toBe("protected local");
+        expect(copySource?.readOnly).toBe(true);
+        expect(copySource?.selectionStart).toBe(0);
+        expect(copySource?.selectionEnd).toBe("protected local".length);
+        expect(content?.getAttribute("contenteditable")).toBe("false");
+        expect(status?.textContent).toContain(
+          "does not change the original file or resume editing",
+        );
+        expect(view?.state.doc.toString()).toBe("protected local");
+      } else {
+        expect(status?.querySelector("button")).toBeNull();
+      }
+      expect(editMessages()).toHaveLength(0);
+      expect(savedState).toMatchObject({
+        authorityText: "host authority",
+        localText: expectsRecovery ? "protected local" : "host authority",
+        recoveryActive: expectsRecovery,
+      });
+    },
+  );
+
+  it("persists a clean state when IME preedit returns to its base with no barrier", async () => {
+    let persisted: unknown;
+    const { content, view } = await createController("A", "off", (state) => {
+      persisted = state;
     });
+    content.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    view.dispatch({
+      changes: { from: 1, insert: "あ" },
+      annotations: Transaction.userEvent.of("input.type.compose"),
+    });
+    view.dispatch({
+      changes: { from: 1, to: 2 },
+      annotations: Transaction.userEvent.of("input.type.compose"),
+    });
+    expect(persisted).toMatchObject({
+      localText: "A",
+      authorityText: "A",
+      hasUnconfirmedEdits: true,
+    });
+    content.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    await Promise.resolve();
+    expect(persisted).toMatchObject({
+      localText: "A",
+      authorityText: "A",
+      hasUnconfirmedEdits: false,
+    });
+    expect(editMessages()).toHaveLength(0);
+  });
+
+  it("protects a queued reversion across webview restart before the earlier edit is acknowledged", async () => {
+    const original = "A\noriginal";
+    const submitted = "B\noriginal";
+    let persisted: unknown;
+    document.documentElement.lang = "ja";
+    try {
+      vi.stubGlobal("acquireVsCodeApi", () => ({
+        getState: () => persisted,
+        postMessage: (message: PostedMessage): void => {
+          messages.push(message);
+        },
+        setState: (state: unknown): void => {
+          persisted = state;
+        },
+      }));
+      const bootstrapHtml = `
+        <main id="editor-root"></main>
+        <div id="editor-status" hidden></div>
+        <script id="markdown-live-editor-bootstrap" type="application/json">
+          ${JSON.stringify({
+            diagnosticMode: "off",
+            documentUri: "file:///composition.md",
+            documentVersion: 1,
+            sessionId: "session-a",
+            nextSequence: 1,
+            text: original,
+          })}
+        </script>
+      `;
+      document.body.innerHTML = bootstrapHtml;
+      await import("../../src/webview/editor.js");
+      activateLatestController(original);
+      const firstContent = document.querySelector<HTMLElement>(".cm-content");
+      const firstView = firstContent === null ? null : EditorView.findFromDOM(firstContent);
+      expect(firstView).not.toBeNull();
+      expect(persisted).toMatchObject({ hasUnconfirmedEdits: false });
+
+      firstView?.dispatch({
+        changes: { from: 0, to: 1, insert: "B" },
+        annotations: Transaction.userEvent.of("input.type"),
+      });
+      expect(editMessages()).toMatchObject([
+        { sequence: 1, changes: [{ expectedText: original, text: submitted }] },
+      ]);
+      firstView?.dispatch({
+        changes: { from: 0, to: 1, insert: "A" },
+        selection: { anchor: 1, head: 0 },
+        annotations: Transaction.userEvent.of("input.type"),
+      });
+      expect(editMessages()).toHaveLength(1);
+      expect(persisted).toMatchObject({
+        authorityText: original,
+        localText: original,
+        recoveryActive: false,
+        hasUnconfirmedEdits: true,
+      });
+      window.dispatchEvent(new Event("unload"));
+      vi.resetModules();
+      document.body.innerHTML = bootstrapHtml;
+
+      await import("../../src/webview/editor.js");
+      expect(persisted).toMatchObject({ hasUnconfirmedEdits: true });
+      activateLatestController(submitted, 2, 2);
+      const resumedContent = document.querySelector<HTMLElement>(".cm-content");
+      const resumed = resumedContent === null ? null : EditorView.findFromDOM(resumedContent);
+      expect(resumed?.state.doc.toString()).toBe(original);
+      expect(resumed?.state.selection.main).toMatchObject({ anchor: 1, head: 0 });
+      expect(resumedContent?.getAttribute("contenteditable")).toBe("false");
+      const status = document.getElementById("editor-status");
+      const copyButton = status?.querySelector("button");
+      expect(copyButton?.textContent).toBe("退避用テキストを表示");
+      copyButton?.click();
+      expect(status?.querySelector("textarea")?.value).toBe(original);
+      expect(editMessages()).toHaveLength(1);
+      expect(persisted).toMatchObject({
+        authorityText: submitted,
+        localText: original,
+        recoveryActive: true,
+      });
+    } finally {
+      document.documentElement.removeAttribute("lang");
+    }
   });
 
   it("does not send a composition final edit after an external snapshot requires recovery", async () => {

@@ -140,7 +140,10 @@ function findHeading(line: string, offset: number): PresentationSyntaxRange | un
     to: heading.to,
     contentFrom: heading.contentFrom,
     contentTo: heading.contentTo,
-    markers: [{ from: heading.markerFrom, to: heading.markerTo }],
+    markers: [
+      { from: heading.markerFrom, to: heading.markerTo },
+      ...(heading.closingFrom === undefined ? [] : [{ from: heading.closingFrom, to: heading.to }]),
+    ].filter((marker) => marker.from < marker.to),
     headingLevel: heading.level,
   };
 }
@@ -491,7 +494,11 @@ function findLinkRanges(
     }
     const from = match.index;
     const to = from + fullText.length;
-    if (isEscaped(line, from) || overlapsProtectedRange(from, to, protectedRanges)) {
+    if (
+      isEscaped(line, from) ||
+      (line[from - 1] === "!" && !isEscaped(line, from - 1)) ||
+      overlapsProtectedRange(from, to, protectedRanges)
+    ) {
       continue;
     }
 

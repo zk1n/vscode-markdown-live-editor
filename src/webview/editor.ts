@@ -1,5 +1,11 @@
+import {
+  clearWorkspaceSearchReveal,
+  demoteWorkspaceSearchReveal,
+  revealSearchMatch,
+} from "./livePreview/searchReveal.js";
 import { markdown } from "@codemirror/lang-markdown";
 import { indentUnit } from "@codemirror/language";
+import { cursorDocEnd, cursorDocStart, selectDocEnd, selectDocStart } from "@codemirror/commands";
 import {
   Annotation,
   Compartment,
@@ -48,6 +54,52 @@ import { createBarrierKeymap } from "./barrierKeymap.js";
 import { CompositionBuffer } from "./compositionBuffer.js";
 import { PendingEditQueue } from "./pendingEditQueue.js";
 import { createTabKeymap } from "./tabKeymap.js";
+import { headingInputAssistance } from "./inputAssistance.js";
+import {
+  structuralInputAssistance,
+  restoreStructuralHistory,
+  settleStructuralComposition,
+} from "./structuralSpacing.js";
+import { RichNotice } from "./richNotice.js";
+import { compactSpacingEnabled, createCompactSpacing } from "./livePreview/compactSpacing.js";
+import {
+  editTable,
+  returnTableToLive,
+  tableEditing,
+  tableSourceSelectionRanges,
+} from "./livePreview/tableEditing.js";
+import {
+  normalizeEditorPreferences,
+  type EditorPreferences,
+} from "../protocol/editorPreferences.js";
+import { editorPreferences } from "./editorPreferences.js";
+import { sourceLineNumbers, sourceLineSelection } from "./sourceLines.js";
+import {
+  imageEditing,
+  insertImage,
+  refreshImages,
+  type ImageActions,
+} from "./livePreview/imageEditing.js";
+import { setWorkspaceSearchHighlights, createFloatingSearch } from "./search/floatingSearch.js";
+import { linkPreview } from "./livePreview/linkPreview.js";
+import type {
+  NativeSearchRequest,
+  WorkspaceReplacementAck,
+} from "../protocol/nativeSearchMessages.js";
+import { decodeSaveAsImage, type SaveAsImageRequest } from "../protocol/saveAsImageMessages.js";
+import { isRichIdentity } from "../protocol/richMessages.js";
+import { RichClient } from "./richClient.js";
+import {
+  createContextActions,
+  isTableContextCommand,
+  type ContextActions,
+} from "./contextActions.js";
+import {
+  decodeRichCommand,
+  decodeRichResponse,
+  type RichCommand,
+  type RichRequest,
+} from "../protocol/richMessages.js";
 import {
   outlineNavigationHighlightState,
   outlineNavigationHighlightTheme,
@@ -56,7 +108,14 @@ import {
 
 interface VsCodeApi {
   postMessage(
-    message: WebviewToHostMessage | EditorReadyMessage | WebviewPresentationMessage,
+    message:
+      | WebviewToHostMessage
+      | EditorReadyMessage
+      | WebviewPresentationMessage
+      | RichRequest
+      | NativeSearchRequest
+      | WorkspaceReplacementAck
+      | SaveAsImageRequest,
   ): void;
   getState?(): unknown;
   setState?(state: unknown): void;
@@ -69,6 +128,10 @@ interface WebviewBootstrap {
   readonly sessionId: string;
   readonly nextSequence: number;
   readonly text: string;
+  readonly canEdit?: boolean;
+  readonly minimapEnabled?: boolean;
+  readonly preferences?: EditorPreferences;
+  readonly readOnlyReason?: string;
 }
 
 interface PersistedWebviewState {
@@ -80,6 +143,7 @@ interface PersistedWebviewState {
   readonly selectionAnchor: number;
   readonly selectionHead: number;
   readonly recoveryActive: boolean;
+  readonly hasUnconfirmedEdits: boolean;
 }
 
 /**
@@ -102,18 +166,18 @@ declare function acquireVsCodeApi(): VsCodeApi;
 const remoteUpdate = Annotation.define<boolean>();
 const OUTLINE_HIGHLIGHT_DURATION_MS = 800;
 
-const vscodeEditorTheme = EditorView.theme({
-  ".cm-content": {
-    caretColor: "var(--vscode-editorCursor-foreground)",
-  },
-  "&.cm-focused .cm-cursor, .cm-dropCursor": {
-    borderLeftColor: "var(--vscode-editorCursor-foreground)",
-  },
-});
+import { selectionTheme as vscodeEditorTheme } from "./selectionTheme.js";
+import { minimap } from "./minimap.js";
 
 class MarkdownWebviewController {
   private readonly editable = new Compartment();
+  private workspaceReplaceToken: string | undefined;
+  private pendingWorkspaceHighlights: { version: number; ranges: unknown } | undefined;
+  private workspaceUnlockVersion: number | undefined;
+  private workspaceReplaceTimeout: ReturnType<typeof setTimeout> | undefined;
   private readonly tabSizeConfiguration = new Compartment();
+  private readonly minimapConfiguration = new Compartment();
+  private readonly preferencesConfiguration = new Compartment();
   private readonly livePreview: LivePreviewEngine | undefined;
   private readonly diagnostics: DiagnosticTrace;
   private readonly view: EditorView;
@@ -148,6 +212,23 @@ class MarkdownWebviewController {
     string,
     { readonly operation: "undo" | "redo"; readonly documentVersion: number }
   >();
+  private readonly floatingSearch = createFloatingSearch({
+    isReady: () => this.isSourceReady(),
+    isEditable: () => this.isTabEditable(),
+    save: () => {
+      this.requestBarrier("save");
+    },
+  });
+  private nativeSearchPending = false;
+  private readonly richClient: RichClient;
+  private readonly imageActions: ImageActions;
+  private readonly contextActions: ContextActions;
+  private readonly synchronizedActions: {
+    readonly text: string;
+    readonly allowReadOnly: boolean;
+    readonly resolve: (ready: boolean) => void;
+  }[] = [];
+  private readonly richNotice = new RichNotice();
 
   public constructor(
     private readonly vscode: VsCodeApi,
@@ -176,9 +257,60 @@ class MarkdownWebviewController {
     this.livePreview = usesLivePreview(bootstrap.diagnosticMode)
       ? createLivePreviewEngine()
       : undefined;
+    this.richClient = new RichClient((request) => {
+      this.vscode.postMessage({
+        ...request,
+        kind: "rich-request",
+        protocolVersion: PROTOCOL_VERSION,
+        documentUri: bootstrap.documentUri,
+        sessionId: bootstrap.sessionId,
+        controllerId,
+        documentVersion: this.documentVersion,
+      });
+    }, this.controllerReady);
+    this.imageActions = {
+      client: this.richClient,
+      isEditable: () => this.isTabEditable(),
+      synchronize: () => this.synchronizeRichAction(),
+      notify: (note) => {
+        this.showRichNotice(note);
+      },
+      onImageEvent: (event) => {
+        this.diagnostics.record(`image.${event}`, {});
+      },
+      prepareImport: (fields, anchor, head) => {
+        if (!bootstrap.documentUri.startsWith("untitled:")) return false;
+        this.nativeSearchPending = true;
+        this.view.dispatch({ effects: this.editable.reconfigure(EditorView.editable.of(false)) });
+        this.vscode.postMessage({
+          kind: "save-as-image",
+          protocolVersion: PROTOCOL_VERSION,
+          documentUri: bootstrap.documentUri,
+          sessionId: bootstrap.sessionId,
+          controllerId,
+          documentVersion: this.documentVersion,
+          anchor,
+          head,
+          ...fields,
+        });
+        return true;
+      },
+    };
+    this.contextActions = createContextActions({
+      identity: () => ({
+        protocolVersion: PROTOCOL_VERSION,
+        documentUri: bootstrap.documentUri,
+        sessionId: bootstrap.sessionId,
+        controllerId,
+        documentVersion: this.documentVersion,
+      }),
+      isEditable: () => this.isTabEditable(),
+      isReady: () => this.isSourceReady(),
+    });
     const extensions: Extension[] = [
       vscodeEditorTheme,
-      this.editable.of(EditorView.editable.of(this.controllerReady)),
+      ...(bootstrap.canEdit === false ? [EditorState.readOnly.of(true)] : []),
+      this.editable.of(EditorView.editable.of(this.controllerReady && bootstrap.canEdit !== false)),
       this.tabSizeConfiguration.of([
         EditorState.tabSize.of(this.tabSize),
         indentUnit.of(" ".repeat(this.tabSize)),
@@ -205,7 +337,71 @@ class MarkdownWebviewController {
       extensions.unshift(markdown());
     }
     if (this.livePreview !== undefined) {
-      extensions.push(this.livePreview.extension);
+      extensions.push(
+        this.preferencesConfiguration.of(this.presentationPreferences(bootstrap.preferences)),
+        sourceLineSelection,
+        EditorView.theme({
+          "&": { height: "100%", minHeight: "0", overflow: "hidden" },
+          "& > .cm-scroller": { minHeight: "0", flex: "1 1 auto" },
+          "& > .cm-scroller > .cm-content": { minWidth: "0" },
+        }),
+        this.livePreview.extension,
+        createCompactSpacing(
+          () => this.composition.isActive || this.view.composing || this.view.compositionStarted,
+        ),
+        structuralInputAssistance(() => this.composition.isActive || this.view.composing),
+        headingInputAssistance(() => this.isTabEditable()),
+        tableEditing(() => this.isTabEditable()),
+        imageEditing(this.imageActions),
+        this.floatingSearch.extension,
+        this.minimapConfiguration.of(
+          (bootstrap.preferences?.minimapEnabled ?? bootstrap.minimapEnabled) === false
+            ? []
+            : minimap,
+        ),
+        linkPreview({
+          ...this.imageActions,
+          onPreviewEvent: (event) => {
+            this.diagnostics.record(`link-preview.${event}`, { time: performance.now() });
+          },
+        }),
+        Prec.highest(
+          keymap.of([
+            {
+              key: "Mod-Home",
+              run: (view) => this.runDocumentNavigation(view, cursorDocStart),
+              shift: (view) => this.runDocumentNavigation(view, selectDocStart),
+              preventDefault: true,
+            },
+            {
+              key: "Mod-End",
+              run: (view) => this.runDocumentNavigation(view, cursorDocEnd),
+              shift: (view) => this.runDocumentNavigation(view, selectDocEnd),
+              preventDefault: true,
+            },
+            {
+              key: "Mod-f",
+              run: () => {
+                this.runRichCommand("find");
+                return true;
+              },
+              preventDefault: true,
+              stopPropagation: true,
+            },
+            {
+              key: "Mod-h",
+              mac: "Mod-Alt-f",
+              run: () => {
+                this.runRichCommand("replace");
+                return true;
+              },
+              preventDefault: true,
+              stopPropagation: true,
+            },
+          ]),
+        ),
+        this.contextActions.extension,
+      );
     }
     if (usesBarrierKeymap(bootstrap.diagnosticMode)) {
       extensions.push(
@@ -264,8 +460,262 @@ class MarkdownWebviewController {
     this.persistState();
   }
 
+  private finishWorkspaceUnlock(): void {
+    if (
+      this.workspaceReplaceToken !== undefined &&
+      this.workspaceUnlockVersion !== undefined &&
+      this.documentVersion >= this.workspaceUnlockVersion
+    )
+      this.releaseWorkspaceReplacement(this.workspaceReplaceToken);
+  }
+
+  private releaseWorkspaceReplacement(token: string): void {
+    if (token !== this.workspaceReplaceToken) return;
+    this.workspaceReplaceToken = undefined;
+    this.workspaceUnlockVersion = undefined;
+    clearTimeout(this.workspaceReplaceTimeout);
+    this.workspaceReplaceTimeout = undefined;
+    if (this.disposed) return;
+    this.view.dispatch({
+      effects: this.editable.reconfigure(
+        EditorView.editable.of(
+          !this.recoveryActive &&
+            !this.nativeSearchPending &&
+            this.controllerReady &&
+            this.bootstrap.canEdit !== false,
+        ),
+      ),
+    });
+    this.sendNextBarrier();
+  }
+
+  private runDocumentNavigation(
+    view: EditorView,
+    command: (target: { state: EditorState; dispatch: EditorView["dispatch"] }) => boolean,
+  ): boolean {
+    if (this.composition.isActive || view.composing || view.compositionStarted) return false;
+    return command(view);
+  }
+
   public receive(value: unknown): void {
     if (this.disposed) {
+      return;
+    }
+    if (isRichIdentity(value) && this.matchesController(value)) {
+      if (
+        value["kind"] === "workspace-replace-lock" &&
+        typeof value["token"] === "string" &&
+        value["token"].length === 36 &&
+        typeof value["version"] === "number" &&
+        Number.isSafeInteger(value["version"])
+      ) {
+        const accepted =
+          value["version"] === this.documentVersion &&
+          !this.view.hasFocus &&
+          this.isTabEditable() &&
+          !this.view.compositionStarted &&
+          this.inFlightSequence === undefined &&
+          !this.pendingEdits.hasPending &&
+          !this.pendingEdits.hasInFlight &&
+          this.synchronizedActions.length === 0 &&
+          !this.richClient.hasPendingWrite;
+        if (accepted) {
+          const token = value["token"];
+          this.workspaceReplaceToken = token;
+          this.workspaceReplaceTimeout = setTimeout(() => {
+            if (this.workspaceReplaceToken === token && !this.disposed)
+              this.showRichNotice(
+                "置換処理の完了を待っています。戻らない場合はタブを開き直してください。",
+              );
+          }, 8_000);
+          this.view.dispatch({ effects: this.editable.reconfigure(EditorView.editable.of(false)) });
+        }
+        this.vscode.postMessage({
+          kind: "workspace-replace-lock-ack",
+          protocolVersion: PROTOCOL_VERSION,
+          documentUri: this.bootstrap.documentUri,
+          sessionId: this.bootstrap.sessionId,
+          controllerId: this.controllerId,
+          token: value["token"],
+          version: value["version"],
+          accepted,
+        });
+        return;
+      }
+      if (
+        value["kind"] === "workspace-replace-unlock" &&
+        typeof value["token"] === "string" &&
+        value["token"] === this.workspaceReplaceToken &&
+        typeof value["version"] === "number" &&
+        Number.isSafeInteger(value["version"])
+      ) {
+        this.workspaceUnlockVersion = value["version"];
+        this.finishWorkspaceUnlock();
+        return;
+      }
+      if (value["kind"] === "workspace-search-reveal-sync") {
+        this.reportEditorState();
+        return;
+      }
+      if (value["kind"] === "workspace-search-highlights-clear") {
+        this.pendingWorkspaceHighlights = undefined;
+        this.view.dispatch({
+          effects: [setWorkspaceSearchHighlights.of([]), clearWorkspaceSearchReveal.of(null)],
+        });
+        return;
+      }
+      if (value["kind"] === "workspace-search-current-demote") {
+        this.view.dispatch({ effects: demoteWorkspaceSearchReveal.of(null) });
+        return;
+      }
+      if (value["kind"] === "workspace-search-highlights") {
+        if (value["documentVersion"] === this.documentVersion) {
+          this.pendingWorkspaceHighlights = {
+            version: this.documentVersion,
+            ranges: value["ranges"],
+          };
+          this.applyPendingWorkspaceHighlights();
+        }
+        return;
+      }
+      if (value["kind"] === "workspace-search-reveal") {
+        const { anchor, head, documentVersion } = value;
+        if (
+          documentVersion === this.documentVersion &&
+          this.isSourceReady() &&
+          !this.composition.isActive &&
+          !this.view.composing &&
+          !this.view.compositionStarted &&
+          !this.pendingEdits.hasPending &&
+          !this.pendingEdits.hasInFlight &&
+          typeof anchor === "number" &&
+          typeof head === "number" &&
+          Number.isSafeInteger(anchor) &&
+          Number.isSafeInteger(head) &&
+          0 <= anchor &&
+          anchor <= head &&
+          head <= this.view.state.doc.length
+        ) {
+          this.pendingWorkspaceHighlights = undefined;
+          this.view.dispatch({
+            selection: { anchor, head },
+            effects: [
+              revealSearchMatch.of({ from: anchor, to: head, workspace: true }),
+              setWorkspaceSearchHighlights.of(
+                workspaceHighlightRanges(value["ranges"], this.view.state.doc.length) ?? [],
+              ),
+            ],
+            scrollIntoView: true,
+          });
+          this.view.focus();
+        } else {
+          this.showRichNotice(
+            "文書の編集中は検索結果に移動できません。入力を確定してから再検索してください。",
+          );
+        }
+        return;
+      }
+    }
+    if (
+      isRichIdentity(value) &&
+      this.matchesController(value) &&
+      (value["kind"] === "native-search-finished" ||
+        value["kind"] === "native-search-return" ||
+        value["kind"] === "image-save-as-finished")
+    ) {
+      this.nativeSearchPending = false;
+      this.view.dispatch({
+        effects: this.editable.reconfigure(
+          EditorView.editable.of(
+            !this.recoveryActive &&
+              this.workspaceReplaceToken === undefined &&
+              this.controllerReady &&
+              this.bootstrap.canEdit !== false,
+          ),
+        ),
+      });
+      if (typeof value["note"] === "string") this.showRichNotice(value["note"]);
+      if (
+        value["kind"] === "native-search-return" &&
+        value["documentVersion"] === this.documentVersion &&
+        this.isSourceReady() &&
+        !this.pendingEdits.hasPending &&
+        !this.pendingEdits.hasInFlight &&
+        typeof value["anchor"] === "number" &&
+        Number.isSafeInteger(value["anchor"]) &&
+        value["anchor"] >= 0 &&
+        value["anchor"] <= this.view.state.doc.length &&
+        typeof value["head"] === "number" &&
+        Number.isSafeInteger(value["head"]) &&
+        value["head"] >= 0 &&
+        value["head"] <= this.view.state.doc.length
+      ) {
+        this.view.dispatch({
+          selection: { anchor: value["anchor"], head: value["head"] },
+          scrollIntoView: true,
+        });
+        this.view.focus();
+      }
+      return;
+    }
+    if (
+      isRichIdentity(value) &&
+      this.matchesController(value) &&
+      value["kind"] === "saved-image-continuation"
+    ) {
+      const saved = decodeSaveAsImage({ ...value, kind: "save-as-image" });
+      if (this.bootstrap.canEdit === false) {
+        this.showRichNotice(
+          this.bootstrap.readOnlyReason ?? "保存先が読み取り専用のため画像を挿入できません。",
+        );
+        return;
+      }
+      if (
+        saved?.documentVersion !== this.documentVersion ||
+        !this.isTabEditable() ||
+        saved.anchor > this.view.state.doc.length ||
+        saved.head > this.view.state.doc.length
+      )
+        return;
+      try {
+        const file =
+          saved.data === undefined
+            ? undefined
+            : new File(
+                [Uint8Array.from(atob(saved.data), (letter) => letter.charCodeAt(0))],
+                saved.name ?? "image.png",
+              );
+        this.view.dispatch({ selection: { anchor: saved.anchor, head: saved.head } });
+        void insertImage(this.view, this.imageActions, file);
+      } catch {
+        this.showRichNotice(
+          "保存後の画像データを読み取れませんでした。画像をもう一度貼り付けてください。",
+        );
+      }
+      return;
+    }
+    if (
+      isRichIdentity(value) &&
+      this.matchesController(value) &&
+      value["kind"] === "image-resources-changed"
+    ) {
+      this.view.dispatch({ effects: refreshImages.of(null) });
+      return;
+    }
+    if (
+      isRecord(value) &&
+      (value["kind"] === "rich-response" || value["kind"] === "rich-command")
+    ) {
+      const response = decodeRichResponse(value);
+      if (response !== undefined && this.matchesController(response))
+        this.richClient.receive(response);
+      const command = decodeRichCommand(value);
+      if (
+        command !== undefined &&
+        this.matchesController(command) &&
+        this.livePreview !== undefined
+      )
+        this.runRichCommand(command.command, command.contextToken, command.documentVersion);
       return;
     }
 
@@ -295,6 +745,7 @@ class MarkdownWebviewController {
     }
 
     this.handleHostMessage(decoded.value);
+    this.finishWorkspaceUnlock();
   }
 
   public dispose(): void {
@@ -302,6 +753,12 @@ class MarkdownWebviewController {
       return;
     }
     this.disposed = true;
+    clearTimeout(this.workspaceReplaceTimeout);
+    this.workspaceReplaceTimeout = undefined;
+    this.workspaceReplaceToken = undefined;
+    this.richClient.dispose();
+    this.richNotice.dispose();
+    for (const action of this.synchronizedActions.splice(0)) action.resolve(false);
     this.persistState();
     if (this.outlineHighlightTimer !== undefined) {
       window.clearTimeout(this.outlineHighlightTimer);
@@ -330,10 +787,20 @@ class MarkdownWebviewController {
         this.tabSize = message.tabSize;
         this.indentSize = message.indentSize ?? message.tabSize;
         this.view.dispatch({
-          effects: this.tabSizeConfiguration.reconfigure([
-            EditorState.tabSize.of(this.tabSize),
-            indentUnit.of(this.insertSpaces ? " ".repeat(this.indentSize) : "\t"),
-          ]),
+          effects: [
+            this.tabSizeConfiguration.reconfigure([
+              EditorState.tabSize.of(this.tabSize),
+              indentUnit.of(this.insertSpaces ? " ".repeat(this.indentSize) : "\t"),
+            ]),
+            this.preferencesConfiguration.reconfigure(
+              this.presentationPreferences(message.preferences),
+            ),
+            this.minimapConfiguration.reconfigure(
+              (message.preferences?.minimapEnabled ?? message.minimapEnabled) === false
+                ? []
+                : minimap,
+            ),
+          ],
         });
         this.reportEditorState();
         return;
@@ -386,7 +853,10 @@ class MarkdownWebviewController {
       this.composition.isActive ||
       this.inFlightSequence !== undefined ||
       this.pendingEdits.hasPending ||
-      this.barriers.isFrozen
+      this.barriers.isFrozen ||
+      !document.hasFocus() ||
+      (document.activeElement !== document.body &&
+        !this.view.contentDOM.contains(document.activeElement))
     ) {
       return;
     }
@@ -425,7 +895,13 @@ class MarkdownWebviewController {
   }
 
   private isTabEditable(): boolean {
+    return this.bootstrap.canEdit !== false && this.isSourceReady();
+  }
+
+  private isSourceReady(): boolean {
     return (
+      !this.nativeSearchPending &&
+      this.workspaceReplaceToken === undefined &&
       this.controllerReady &&
       !this.disposed &&
       !this.recoveryActive &&
@@ -544,6 +1020,27 @@ class MarkdownWebviewController {
     };
   }
 
+  private applyPendingWorkspaceHighlights(): void {
+    const pending = this.pendingWorkspaceHighlights;
+    if (!pending || this.disposed) return;
+    if (pending.version !== this.documentVersion) {
+      this.pendingWorkspaceHighlights = undefined;
+      return;
+    }
+    if (
+      !this.isSourceReady() ||
+      this.composition.isActive ||
+      this.view.composing ||
+      this.view.compositionStarted ||
+      this.pendingEdits.hasPending ||
+      this.pendingEdits.hasInFlight
+    )
+      return;
+    this.pendingWorkspaceHighlights = undefined;
+    const ranges = workspaceHighlightRanges(pending.ranges, this.view.state.doc.length);
+    if (ranges) this.view.dispatch({ effects: setWorkspaceSearchHighlights.of(ranges) });
+  }
+
   private reportEditorState(): void {
     if (this.disposed) {
       return;
@@ -567,11 +1064,131 @@ class MarkdownWebviewController {
       composing: this.composition.isActive || this.view.composing,
       recoveryActive: this.recoveryActive,
       barrierActive: this.barriers.isFrozen,
+      pendingSourceEdits: this.pendingEdits.hasPending || this.pendingEdits.hasInFlight,
       insertSpaces: this.insertSpaces,
       tabSize: this.tabSize,
       indentSize: this.indentSize,
     });
     this.reportSequence += 1;
+    if (this.pendingWorkspaceHighlights)
+      queueMicrotask(() => {
+        this.applyPendingWorkspaceHighlights();
+      });
+    // Wait for the current synchronous update/ACK handler to finish changing
+    // its queue state. Readiness is an explicit predicate, never a delay.
+    if (this.synchronizedActions.length > 0)
+      queueMicrotask(() => {
+        this.finishSynchronizedActions();
+      });
+  }
+
+  private synchronizeRichAction(allowReadOnly = false): Promise<boolean> {
+    if (!(allowReadOnly ? this.isSourceReady() : this.isTabEditable()))
+      return Promise.resolve(false);
+    return new Promise((resolve) => {
+      this.synchronizedActions.push({
+        text: this.view.state.doc.toString(),
+        allowReadOnly,
+        resolve,
+      });
+      this.finishSynchronizedActions();
+    });
+  }
+
+  private finishSynchronizedActions(): void {
+    for (let index = this.synchronizedActions.length - 1; index >= 0; index -= 1) {
+      const action = this.synchronizedActions[index];
+      if (action === undefined) continue;
+      const cancelled =
+        this.disposed ||
+        this.recoveryActive ||
+        this.view.state.doc.toString() !== action.text ||
+        this.composition.isActive;
+      const ready =
+        (action.allowReadOnly ? this.isSourceReady() : this.isTabEditable()) &&
+        this.inFlightSequence === undefined &&
+        !this.pendingEdits.hasPending &&
+        !this.pendingEdits.hasInFlight;
+      if (cancelled || ready) {
+        this.synchronizedActions.splice(index, 1);
+        action.resolve(!cancelled && ready);
+      }
+    }
+  }
+
+  private presentationPreferences(value: unknown): Extension {
+    const preferences = normalizeEditorPreferences(value);
+    return [
+      editorPreferences.of(preferences),
+      compactSpacingEnabled.of(preferences.compactSpacing),
+      ...(preferences.wordWrap ? [EditorView.lineWrapping] : []),
+      ...(preferences.lineNumbers ? [sourceLineNumbers(tableSourceSelectionRanges)] : []),
+      EditorView.editorAttributes.of({
+        style: `--cm-structural-gap: ${String(preferences.structuralGap)}px; --cm-table-band: ${String(preferences.tableBandSize)}px; --cm-table-min-width: ${String(preferences.tableMinWidth)}em; --cm-table-max-width: ${String(preferences.tableMaxWidth)}em;`,
+      }),
+    ];
+  }
+
+  private runRichCommand(
+    command: RichCommand,
+    contextToken?: string,
+    documentVersion?: number,
+  ): void {
+    const contextualTableCommand = isTableContextCommand(command);
+    if (
+      this.bootstrap.canEdit === false &&
+      command !== "find" &&
+      command !== "replace" &&
+      command !== "image-source" &&
+      command !== "return-to-live" &&
+      command !== "table-source"
+    ) {
+      if (contextualTableCommand) return;
+      this.showRichNotice(this.bootstrap.readOnlyReason ?? "この文書は読み取り専用です。");
+      return;
+    }
+    if (!this.controllerReady || this.composition.isActive || this.view.composing) {
+      if (command === "find" || command === "replace")
+        this.showRichNotice("入力の変換を確定してから検索を開いてください。");
+      return;
+    }
+    if (command === "return-to-live") {
+      returnTableToLive(this.view);
+      return;
+    }
+    if (
+      contextToken === undefined &&
+      command !== "find" &&
+      command !== "replace" &&
+      !this.view.contentDOM.contains(this.view.dom.ownerDocument.activeElement)
+    )
+      return;
+    if (command === "find" || command === "replace")
+      this.floatingSearch.open(this.view, command === "replace");
+    else if (command === "insert-table" && contextToken === undefined && this.isTabEditable())
+      editTable(this.view, "insert");
+    else if (command === "insert-image") {
+      if (
+        contextToken !== undefined &&
+        !this.contextActions.run("image-source", contextToken, documentVersion)
+      ) {
+        this.showRichNotice("対象の画像が変わったため取り消しました。画像を選び直してください。");
+        return;
+      }
+      void insertImage(this.view, this.imageActions);
+    } else if (!this.contextActions.run(command, contextToken, documentVersion)) {
+      // Table commands are contextual editing affordances. Missing, stale, or
+      // otherwise invalid table targets are quiet no-ops, including commands
+      // invoked from a user keybinding or a native context menu.
+      if (!contextualTableCommand)
+        this.showRichNotice(
+          "対象のセル・画像を選び直してください。文書や対象が変わった場合は操作を取り消します。",
+        );
+    }
+  }
+
+  private showRichNotice(note: string): void {
+    this.richNotice.show(note);
   }
 
   private handleUpdate(update: ViewUpdate): void {
@@ -614,6 +1231,18 @@ class MarkdownWebviewController {
   }
 
   private filterBarrierInput(transaction: Transaction): Transaction | readonly Transaction[] {
+    if (
+      this.bootstrap.canEdit === false &&
+      transaction.docChanged &&
+      transaction.annotation(remoteUpdate) !== true
+    )
+      return [];
+    if (
+      (this.nativeSearchPending || this.workspaceReplaceToken !== undefined) &&
+      transaction.docChanged &&
+      transaction.annotation(remoteUpdate) !== true
+    )
+      return [];
     if (
       !transaction.docChanged ||
       transaction.annotation(remoteUpdate) === true ||
@@ -695,6 +1324,21 @@ class MarkdownWebviewController {
       return;
     }
 
+    const compositionEdit = minimalTextReplacement(
+      this.pendingEdits.authority,
+      this.view.state.doc.toString(),
+    );
+    if (compositionEdit !== undefined && this.livePreview !== undefined) {
+      this.view.dispatch({
+        effects: settleStructuralComposition.of({
+          baseText: this.pendingEdits.authority,
+          from: compositionEdit.from,
+          beforeTo: compositionEdit.to,
+          to: compositionEdit.from + compositionEdit.insert.length,
+        }),
+        userEvent: "input.structural.settle",
+      });
+    }
     const commit = this.composition.finish(this.view.state.doc.toString());
     this.compositionEndObserved = false;
     if (commit === undefined) {
@@ -712,6 +1356,7 @@ class MarkdownWebviewController {
         ...this.focusTraceDetails(),
       });
       this.sendNextBarrier();
+      this.persistState();
       return;
     }
 
@@ -843,7 +1488,13 @@ class MarkdownWebviewController {
         if (this.view.state.doc.toString() === this.pendingEdits.authority) {
           this.applyAuthoritativeSnapshot(message);
           this.recoveryActive = false;
-          this.view.dispatch({ effects: this.editable.reconfigure(EditorView.editable.of(true)) });
+          this.view.dispatch({
+            effects: this.editable.reconfigure(
+              EditorView.editable.of(
+                this.workspaceReplaceToken === undefined && this.bootstrap.canEdit !== false,
+              ),
+            ),
+          });
           this.showStatus(`Resynchronized after ${message.reason}: ${message.note}`);
         } else {
           this.enterRecovery(
@@ -885,11 +1536,12 @@ class MarkdownWebviewController {
     }
 
     const localText = this.view.state.doc.toString();
+    // A recreated webview can retain a newer, already-confirmed baseline than its HTML bootstrap.
+    const priorAuthority = this.restoredState?.authorityText ?? this.bootstrap.text;
     const hasUnconfirmedLocalText =
-      localText !== this.bootstrap.text ||
-      (this.restoredState !== undefined &&
-        (this.restoredState.recoveryActive ||
-          this.restoredState.localText !== this.restoredState.authorityText));
+      this.restoredState?.recoveryActive === true ||
+      this.restoredState?.hasUnconfirmedEdits === true ||
+      localText !== priorAuthority;
     this.documentVersion = message.documentVersion;
     this.nextSequence = message.nextSequence;
     this.inFlightSequence = undefined;
@@ -899,6 +1551,7 @@ class MarkdownWebviewController {
     this.compositionEndObserved = false;
     this.pendingEdits.reset(message.text);
     this.controllerReady = true;
+    this.richClient.activate();
 
     if (hasUnconfirmedLocalText && localText !== message.text) {
       this.enterRecovery(
@@ -910,7 +1563,13 @@ class MarkdownWebviewController {
 
     this.applyAuthoritativeSnapshot(message);
     this.recoveryActive = false;
-    this.view.dispatch({ effects: this.editable.reconfigure(EditorView.editable.of(true)) });
+    this.view.dispatch({
+      effects: this.editable.reconfigure(
+        EditorView.editable.of(
+          this.workspaceReplaceToken === undefined && this.bootstrap.canEdit !== false,
+        ),
+      ),
+    });
     this.statusElement.hidden = true;
     this.diagnostics.record("sync.controller.ready", {
       controllerId: this.controllerId,
@@ -1222,6 +1881,7 @@ class MarkdownWebviewController {
         ? {}
         : { selection: { anchor: historyInsertionCaret } }),
       annotations: remoteUpdate.of(true),
+      effects: restoreStructuralHistory.of(historyOperation !== undefined),
     });
     this.persistState();
   }
@@ -1251,11 +1911,13 @@ class MarkdownWebviewController {
     this.showStatus(
       `Editing paused to protect unsynchronized text: ${note} [incident ${String(recoveryIncidentId)}]`,
     );
+    this.addRecoveryCopyOption();
     this.persistState();
     this.reportEditorState();
   }
 
   private sendNextBarrier(): void {
+    if (this.workspaceReplaceToken !== undefined) return;
     const request = this.barriers.nextRequest;
     if (request === undefined) {
       if (this.barriers.completeIfIdle()) {
@@ -1319,6 +1981,7 @@ class MarkdownWebviewController {
   }
 
   private assertBarrierLiveness(): void {
+    if (this.workspaceReplaceToken !== undefined) return;
     if (
       this.barriers.hasDeterministicProgress(
         this.composition.isActive,
@@ -1330,6 +1993,30 @@ class MarkdownWebviewController {
     this.enterRecovery(
       "Save barrier lost its completion path; editing is disabled to prevent silent input loss.",
     );
+  }
+
+  private addRecoveryCopyOption(): void {
+    const japanese = document.documentElement.lang.toLowerCase().startsWith("ja");
+    const showText = document.createElement("button");
+    showText.type = "button";
+    showText.className = "editor-recovery-copy";
+    showText.textContent = japanese ? "退避用テキストを表示" : "Show local text to copy";
+    showText.addEventListener("click", () => {
+      const help = document.createElement("p");
+      help.textContent = japanese
+        ? "選択した本文をコピーし、別のファイルに保存できます。この操作では元のファイルは変わらず、編集は再開しません。"
+        : "Copy the selected text and save it in a separate file. This does not change the original file or resume editing.";
+      const copySource = document.createElement("textarea");
+      copySource.className = "editor-recovery-text";
+      copySource.setAttribute("aria-label", japanese ? "退避用の本文" : "Local text for recovery");
+      copySource.readOnly = true;
+      copySource.rows = 5;
+      copySource.value = this.view.state.doc.toString();
+      showText.replaceWith(help, copySource);
+      copySource.focus();
+      copySource.select();
+    });
+    this.statusElement.append(showText);
   }
 
   private showStatus(note: string): void {
@@ -1441,7 +2128,15 @@ class MarkdownWebviewController {
       localText: this.view.state.doc.toString(),
       selectionAnchor: selection.anchor,
       selectionHead: selection.head,
-      recoveryActive: this.recoveryActive,
+      recoveryActive:
+        this.recoveryActive ||
+        (!this.controllerReady && this.restoredState?.recoveryActive === true),
+      // A buffered reversion can equal authority while a different target awaits its ACK.
+      hasUnconfirmedEdits:
+        this.pendingEdits.hasInFlight ||
+        this.pendingEdits.hasPending ||
+        this.composition.isActive ||
+        (!this.controllerReady && this.restoredState?.hasUnconfirmedEdits === true),
     } satisfies PersistedWebviewState);
   }
 
@@ -1513,6 +2208,9 @@ function isBootstrap(value: unknown): value is WebviewBootstrap {
     typeof value["documentUri"] === "string" &&
     typeof value["sessionId"] === "string" &&
     typeof value["text"] === "string" &&
+    (value["canEdit"] === undefined || typeof value["canEdit"] === "boolean") &&
+    (value["minimapEnabled"] === undefined || typeof value["minimapEnabled"] === "boolean") &&
+    (value["readOnlyReason"] === undefined || typeof value["readOnlyReason"] === "string") &&
     Number.isSafeInteger(value["documentVersion"]) &&
     typeof value["documentVersion"] === "number" &&
     value["documentVersion"] >= 0 &&
@@ -1553,6 +2251,11 @@ function readPersistedWebviewState(
     selectionAnchor: value["selectionAnchor"],
     selectionHead: value["selectionHead"],
     recoveryActive: value["recoveryActive"],
+    // Older state did not record pending intent. Preserve its original conservative guard.
+    hasUnconfirmedEdits:
+      typeof value["hasUnconfirmedEdits"] === "boolean"
+        ? value["hasUnconfirmedEdits"]
+        : value["localText"] !== bootstrap.text,
   };
 }
 
@@ -1779,3 +2482,29 @@ vscodeApi.postMessage({
   sessionId: bootstrap.sessionId,
   controllerId,
 });
+
+function workspaceHighlightRanges(
+  value: unknown,
+  length: number,
+): { from: number; to: number }[] | undefined {
+  if (!Array.isArray(value) || value.length > 20_000) return;
+  const ranges: { from: number; to: number }[] = [];
+  for (const item of value as readonly unknown[]) {
+    if (
+      typeof item !== "object" ||
+      item === null ||
+      !("from" in item) ||
+      !("to" in item) ||
+      typeof item.from !== "number" ||
+      typeof item.to !== "number" ||
+      !Number.isSafeInteger(item.from) ||
+      !Number.isSafeInteger(item.to) ||
+      item.from < 0 ||
+      item.to < item.from ||
+      item.to > length
+    )
+      return;
+    ranges.push({ from: item.from, to: item.to });
+  }
+  return ranges;
+}
