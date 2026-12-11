@@ -483,7 +483,10 @@ export class WorkspaceSearchView implements vscode.WebviewViewProvider, vscode.D
           selection,
           preserveFocus: false,
         });
-        if (stillCurrent() && document.version === version) this.sourceMatches(editor, file);
+        if (stillCurrent() && document.version === version) {
+          this.native.demoteWorkspaceCurrent();
+          this.sourceMatches(editor, file);
+        }
       }
     } catch {
       if (stillCurrent())

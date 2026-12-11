@@ -8,6 +8,8 @@ interface RevealedMatch {
 }
 export const revealSearchMatch = StateEffect.define<RevealedMatch | undefined>();
 export const clearWorkspaceSearchReveal = StateEffect.define();
+/** A different split now owns the current hit; keep this split's passive marks. */
+export const demoteWorkspaceSearchReveal = StateEffect.define();
 /** A saved editor selection is not an editing intent while the search form owns focus. */
 export const setSearchPresentation = StateEffect.define<boolean>();
 export const searchPresentation = StateField.define<boolean>({
@@ -24,7 +26,11 @@ export const searchReveal = StateField.define<RevealedMatch | undefined>({
     let next = transaction.docChanged ? undefined : value;
     for (const effect of transaction.effects) {
       if (effect.is(revealSearchMatch)) next = effect.value;
-      else if (effect.is(clearWorkspaceSearchReveal) && next?.workspace === true) next = undefined;
+      else if (
+        (effect.is(clearWorkspaceSearchReveal) || effect.is(demoteWorkspaceSearchReveal)) &&
+        next?.workspace === true
+      )
+        next = undefined;
     }
     return next;
   },

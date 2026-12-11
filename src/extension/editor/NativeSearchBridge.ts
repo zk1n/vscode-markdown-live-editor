@@ -55,6 +55,7 @@ export class NativeSearchBridge implements vscode.Disposable {
   private readonly shown = new vscode.EventEmitter<vscode.TextDocument>();
   public readonly onDidShowWorkspaceEditor = this.shown.event;
   private readonly opening = new Map<string, NonNullable<Session["pendingSelection"]>>();
+  private workspaceCurrent: Session | undefined;
   public register(
     document: vscode.TextDocument,
     panel: vscode.WebviewPanel,
@@ -148,6 +149,10 @@ export class NativeSearchBridge implements vscode.Disposable {
           return;
         }
         const selection = pending.selection;
+        if (pending.workspace === true && this.workspaceCurrent !== session) {
+          this.demoteWorkspaceCurrent();
+          this.workspaceCurrent = session;
+        }
         if (pending.ranges) session.hasWorkspaceHighlights = true;
         void panel.webview.postMessage({
           kind: pending.workspace === true ? "workspace-search-reveal" : "native-search-return",
@@ -221,6 +226,7 @@ export class NativeSearchBridge implements vscode.Disposable {
         visibility.dispose();
         session.replace.dispose();
         this.sessions.delete(session);
+        if (this.workspaceCurrent === session) this.workspaceCurrent = undefined;
       },
     };
   }
@@ -323,6 +329,7 @@ export class NativeSearchBridge implements vscode.Disposable {
   }
 
   public clearWorkspaceHighlights(): void {
+    this.workspaceCurrent = undefined;
     for (const session of this.sessions) {
       delete session.pendingHighlights;
       if (!session.hasWorkspaceHighlights || !session.controllerId) continue;
@@ -335,6 +342,20 @@ export class NativeSearchBridge implements vscode.Disposable {
         controllerId: session.controllerId,
       });
     }
+  }
+
+  /** A successful result jump owns the current mark; keep other panes' passive marks. */
+  public demoteWorkspaceCurrent(): void {
+    const session = this.workspaceCurrent;
+    this.workspaceCurrent = undefined;
+    if (!session?.controllerId) return;
+    void session.panel.webview.postMessage({
+      kind: "workspace-search-current-demote",
+      protocolVersion: PROTOCOL_VERSION,
+      documentUri: session.document.uri.toString(),
+      sessionId: session.sessionId,
+      controllerId: session.controllerId,
+    });
   }
 
   /** Navigate to a version-checked range via the existing guarded Live reveal path. */

@@ -20,6 +20,7 @@ import { createControlledTooltip, type ControlledTooltip } from "../controlledTo
 import { executeSearch, type SearchExecutor } from "./searchExecutor.js";
 import type { SearchMatch, SearchOptions, SearchResult } from "./searchPlan.js";
 import {
+  clearWorkspaceSearchReveal,
   revealSearchMatch,
   searchReveal,
   searchPresentation,
@@ -64,21 +65,32 @@ export const workspaceHighlights = StateField.define({
       }),
     ),
 });
-export const workspaceFindSelection = EditorView.editorAttributes.compute(
-  [searchReveal, "selection"],
-  (state) => {
-    const hit = state.field(searchReveal, false);
-    const { main, ranges } = state.selection;
-    // Keep the real text selection for copying/editing; suppress only its extra paint.
-    return hit?.workspace === true &&
-      ranges.length === 1 &&
-      !main.empty &&
-      main.from === hit.from &&
-      main.to === hit.to
-      ? { class: "cm-workspace-find-selection" }
-      : {};
+export const workspaceFindSelection = StateField.define({
+  create: () => false,
+  update(value, transaction) {
+    // Preserve real selection for editing/copy, but relinquish presentation on
+    // any new selection (even reselecting the same text) or on editing.
+    let next = transaction.docChanged || transaction.selection !== undefined ? false : value;
+    for (const effect of transaction.effects) {
+      if (effect.is(clearWorkspaceSearchReveal)) next = false;
+      if (effect.is(revealSearchMatch)) {
+        const hit = effect.value;
+        const { main, ranges } = transaction.newSelection;
+        next =
+          hit?.workspace === true &&
+          ranges.length === 1 &&
+          !main.empty &&
+          main.from === hit.from &&
+          main.to === hit.to;
+      }
+    }
+    return next;
   },
-);
+  provide: (field) =>
+    EditorView.editorAttributes.from(field, (ownsSelection): Record<string, string> =>
+      ownsSelection ? { class: "cm-workspace-find-selection" } : {},
+    ),
+});
 const BUSY_STATUS_DELAY_MS = 200;
 export const searchMatches = StateField.define<readonly SearchMatch[]>({
   create: () => [],

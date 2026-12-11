@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { planWorkspaceFileSearch } from "../../src/core/search/searchPlan.js";
 import {
   clearWorkspaceSearchReveal,
+  demoteWorkspaceSearchReveal,
   revealSearchMatch,
   searchReveal,
 } from "../../src/webview/livePreview/searchReveal.js";
@@ -106,10 +107,25 @@ it("paints the current workspace hit once and retains its editable selection", (
   expect(selected.sliceDoc(selected.selection.main.from, selected.selection.main.to)).toBe("word");
   expect(paintSuppressed(selected)).toBe(true);
   expect(paintSuppressed(selected.update({ selection: { anchor: 0, head: 2 } }).state)).toBe(false);
+  expect(
+    paintSuppressed(
+      selected.update({ selection: { anchor: heading.from, head: heading.to } }).state,
+    ),
+  ).toBe(false);
   // Another workspace highlight message must not re-add the passive mark on the current hit.
   expect(
     marked(selected.update({ effects: setWorkspaceSearchHighlights.of(matches) }).state),
   ).toEqual(marked(selected));
+  const demoted = selected.update({ effects: demoteWorkspaceSearchReveal.of(null) }).state;
+  expect(marked(demoted)).toEqual([
+    [2, 6, "cm-workspace-search-match"],
+    [8, 12, "cm-workspace-search-match"],
+  ]);
+  expect(demoted.selection.eq(selected.selection)).toBe(true);
+  expect(paintSuppressed(demoted)).toBe(true);
+  expect(
+    paintSuppressed(demoted.update({ effects: clearWorkspaceSearchReveal.of(null) }).state),
+  ).toBe(false);
   const moved = select(selected, body);
   expect(marked(moved)).toEqual([
     [2, 6, "cm-workspace-search-match"],

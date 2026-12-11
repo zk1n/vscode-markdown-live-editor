@@ -1,4 +1,8 @@
-import { clearWorkspaceSearchReveal, revealSearchMatch } from "./livePreview/searchReveal.js";
+import {
+  clearWorkspaceSearchReveal,
+  demoteWorkspaceSearchReveal,
+  revealSearchMatch,
+} from "./livePreview/searchReveal.js";
 import { markdown } from "@codemirror/lang-markdown";
 import { indentUnit } from "@codemirror/language";
 import { cursorDocEnd, cursorDocStart, selectDocEnd, selectDocStart } from "@codemirror/commands";
@@ -558,6 +562,10 @@ class MarkdownWebviewController {
         this.view.dispatch({
           effects: [setWorkspaceSearchHighlights.of([]), clearWorkspaceSearchReveal.of(null)],
         });
+        return;
+      }
+      if (value["kind"] === "workspace-search-current-demote") {
+        this.view.dispatch({ effects: demoteWorkspaceSearchReveal.of(null) });
         return;
       }
       if (value["kind"] === "workspace-search-highlights") {
