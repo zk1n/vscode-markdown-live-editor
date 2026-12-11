@@ -1331,7 +1331,9 @@ class MarkdownWebviewController {
     if (compositionEdit !== undefined && this.livePreview !== undefined) {
       this.view.dispatch({
         effects: settleStructuralComposition.of({
+          baseText: this.pendingEdits.authority,
           from: compositionEdit.from,
+          beforeTo: compositionEdit.to,
           to: compositionEdit.from + compositionEdit.insert.length,
         }),
         userEvent: "input.structural.settle",

@@ -9,7 +9,10 @@ import { imageEditing } from "../../src/webview/livePreview/imageEditing.js";
 import { linkPreview } from "../../src/webview/livePreview/linkPreview.js";
 import { RichClient } from "../../src/webview/richClient.js";
 import { headingInputAssistance } from "../../src/webview/inputAssistance.js";
-import { structuralInputAssistance } from "../../src/webview/structuralSpacing.js";
+import {
+  addManagedSeparator,
+  structuralInputAssistance,
+} from "../../src/webview/structuralSpacing.js";
 import { createTabKeymap } from "../../src/webview/tabKeymap.js";
 import { PROTOCOL_VERSION } from "../../src/protocol/messages.js";
 import { findTables } from "../../src/core/markdown/tableSource.js";
@@ -110,6 +113,7 @@ function verifyStructuralEditing(parent: HTMLElement): void {
       }),
     });
     try {
+      view.dispatch({ effects: addManagedSeparator.of({ heading: 0, blank: 4 }) });
       press(view, key);
       requireCondition(
         view.state.doc.toString() === "# h\n\nbody",
@@ -188,6 +192,9 @@ export async function runV02Geometry(
         ),
       ],
     }),
+  });
+  view.dispatch({
+    effects: addManagedSeparator.of({ heading: 0, blank: source.indexOf("\n") + 1 }),
   });
   await measure(view);
   // Resource loading has real image geometry, with its own lifecycle measurement.

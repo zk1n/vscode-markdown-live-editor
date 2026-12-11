@@ -1,9 +1,10 @@
 import {
+  ChangeSet,
   EditorState,
   StateEffect,
   StateField,
   type Extension,
-  type Text,
+  Text,
   type Transaction,
 } from "@codemirror/state";
 import { sourceNodes } from "../core/markdown/markdownSource.js";
@@ -16,7 +17,9 @@ const rememberSeparators = StateEffect.define<readonly ManagedSeparator[]>();
 /** An authority update may restore provenance only for a known history snapshot. */
 export const restoreStructuralHistory = StateEffect.define<boolean>();
 export const settleStructuralComposition = StateEffect.define<{
+  readonly baseText: string;
   readonly from: number;
+  readonly beforeTo: number;
   readonly to: number;
 }>();
 export const addManagedSeparator = StateEffect.define<ManagedSeparator>();
@@ -36,7 +39,12 @@ export function topLevelHeadings(doc: Text): readonly { from: number; to: number
     "ATXHeading4",
     "ATXHeading5",
     "ATXHeading6",
-  ]).filter((node) => node.parent === "Document");
+  ])
+    .filter((node) => node.parent === "Document")
+    .map(({ from }) => {
+      const line = doc.lineAt(from);
+      return { from: line.from, to: line.to };
+    });
 }
 
 export const structuralProvenance = StateField.define<Provenance>({
@@ -85,10 +93,14 @@ function mapOwned(
   return owned
     .filter((item) => !changesTouchSeparator(tr.changes, item.blank))
     .map((item) => ({
-      heading: tr.changes.mapPos(item.heading, -1),
+      heading: tr.newDoc.lineAt(tr.changes.mapPos(item.heading, 1)).from,
       blank: tr.changes.mapPos(item.blank, 1),
     }))
-    .filter((item) => item.blank < tr.newDoc.length && tr.newDoc.lineAt(item.blank).text === "");
+    .filter((item) => {
+      if (item.blank >= tr.newDoc.length) return false;
+      const heading = tr.newDoc.lineAt(item.heading);
+      return item.blank === heading.to + 1 && tr.newDoc.lineAt(item.blank).text === "";
+    });
 }
 
 /** Input assistance is part of the originating transaction, never a save formatter. */
@@ -116,19 +128,39 @@ export function structuralInputAssistance(isComposing: () => boolean = () => fal
           changes.push({ from: item.blank, to: item.blank + 1, insert: "" });
       }
       const added: ManagedSeparator[] = [];
+      // Compare structural identity before and after the actual edit, even when
+      // IME input only settles after its tentative text is already in the view.
+      const before = settlement
+        ? Text.of(settlement.value.baseText.split("\n"))
+        : tr.startState.doc;
+      const recognitionChanges = settlement
+        ? ChangeSet.of(
+            {
+              from: settlement.value.from,
+              to: settlement.value.beforeTo,
+              insert: tr.newDoc.sliceString(settlement.value.from, settlement.value.to),
+            },
+            before.length,
+          )
+        : tr.changes;
+      const existingHeadingLines = new Set(
+        topLevelHeadings(before).map(
+          ({ from }) => tr.newDoc.lineAt(recognitionChanges.mapPos(from, 1)).from,
+        ),
+      );
+      const edited: { from: number; to: number }[] = [];
+      recognitionChanges.iterChangedRanges((_a, _b, from, to) => edited.push({ from, to }));
       for (const heading of headings) {
-        let touched =
-          settlement?.is(settleStructuralComposition) === true &&
-          settlement.value.from <= heading.to &&
-          settlement.value.to >= heading.from;
-        tr.changes.iterChangedRanges((_a, _b, from, to) => {
-          if (from <= heading.to && to >= heading.from) touched = true;
-        });
-        if (!touched) continue;
+        if (
+          existingHeadingLines.has(heading.from) ||
+          retained.some((item) => item.heading === heading.from)
+        )
+          continue;
+        if (!edited.some(({ from, to }) => from <= heading.to && to >= heading.from)) continue;
         const line = tr.newDoc.lineAt(heading.from);
+        // No following line yet: Enter will supply the separator and writable line.
         if (line.number === tr.newDoc.lines) continue;
         const next = tr.newDoc.line(line.number + 1);
-        if (next.text.trim() === "") continue;
         changes.push({ from: next.from, insert: "\n" });
         added.push({ heading: heading.from, blank: next.from });
       }
@@ -174,20 +206,17 @@ function canRemoveSeparator(doc: Text, item: ManagedSeparator): boolean {
   return isParagraph(source) && isParagraph(candidate);
 }
 
-/** Existing blanks can be displayed as structure, but are never claimed as owned. */
+/** Only a known generated separator may be compacted; unknown blanks stay editable. */
 export function structuralBlanks(state: EditorState): readonly { from: number; to: number }[] {
-  const result: { from: number; to: number }[] = [];
   const owned = state.field(structuralProvenance, false)?.owned ?? [];
-  for (const heading of topLevelHeadings(state.doc)) {
-    const line = state.doc.lineAt(heading.from);
-    if (line.number + 1 >= state.doc.lines) continue;
-    const blank = state.doc.line(line.number + 1);
-    const body = state.doc.line(line.number + 2);
-    if (blank.text !== "") continue;
-    // Keep intentional multiple blanks, except a known generated separator before
-    // the real, empty input line. The input line itself is always retained.
-    if (body.text.trim() === "" && !owned.some((item) => item.blank === blank.from)) continue;
-    result.push({ from: heading.to, to: body.from });
-  }
-  return result;
+  if (owned.length === 0) return [];
+  const headingStarts = new Set(topLevelHeadings(state.doc).map(({ from }) => from));
+  return owned.flatMap(({ heading, blank }) => {
+    if (!headingStarts.has(heading) || blank >= state.doc.length) return [];
+    const line = state.doc.lineAt(blank);
+    // A terminal input line is never compacted.
+    if (line.from !== blank || line.text !== "" || state.doc.lineAt(heading).to + 1 !== blank)
+      return [];
+    return [{ from: blank - 1, to: blank + 1 }];
+  });
 }

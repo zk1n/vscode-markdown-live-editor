@@ -7,6 +7,8 @@ import {
   createCompactSpacing,
 } from "../../src/webview/livePreview/compactSpacing.js";
 
+import { addManagedSeparator, structuralProvenance } from "../../src/webview/structuralSpacing.js";
+
 const views: EditorView[] = [];
 it("protects separator deletion through both keys and transactions, while allowing explicit ranges", () => {
   const source = "# h\n\nbody";
@@ -15,10 +17,11 @@ it("protects separator deletion through both keys and transactions, while allowi
     state: EditorState.create({
       doc: source,
       selection: { anchor: 5 },
-      extensions: [createCompactSpacing()],
+      extensions: [structuralProvenance, createCompactSpacing()],
     }),
   });
   views.push(view);
+  view.dispatch({ effects: addManagedSeparator.of({ heading: 0, blank: 4 }) });
   view.contentDOM.dispatchEvent(
     new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }),
   );
@@ -45,12 +48,14 @@ it("skips only structural blank carets, keeps ranges, composition and disabled/s
     state: EditorState.create({
       doc: source,
       extensions: [
+        structuralProvenance,
         createCompactSpacing(() => composing),
         enabled.of(compactSpacingEnabled.of(true)),
       ],
     }),
   });
   views.push(view);
+  view.dispatch({ effects: addManagedSeparator.of({ heading: 0, blank: 8 }) });
   view.dispatch({ selection: { anchor: 8 } });
   expect(view.state.selection.main.head).toBe(9);
   view.dispatch({ selection: { anchor: 8 } });

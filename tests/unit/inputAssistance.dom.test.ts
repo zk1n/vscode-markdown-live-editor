@@ -47,8 +47,8 @@ describe("heading Enter and independent compact presentation", () => {
     ["# 日本語", "# 日本語\n\n", 7],
     ["# h\nbody", "# h\n\n\nbody", 5],
     ["# h\n\nbody", "# h\n\n\nbody", 5],
-    ["# h\n\n\nbody", "# h\n\n\nbody", 5],
-    ["# h\n\n", "# h\n\n", 5],
+    ["# h\n\n\nbody", "# h\n\n\n\nbody", 5],
+    ["# h\n\n", "# h\n\n\n", 5],
     ["# h\n", "# h\n\n", 5],
     ["# h\n## next", "# h\n\n\n## next", 5],
     ["  # h", "  # h\n\n", 7],
@@ -71,14 +71,69 @@ describe("heading Enter and independent compact presentation", () => {
     expect(insertHeadingParagraph(editor("# heading", 4))).toBe(false);
     expect(insertHeadingParagraph(editor("# heading", 2, 9))).toBe(false);
   });
-  it("compacts structural separators without expanding them for selection or claiming ownership", () => {
-    const doc = "# h\n\nbody\n\n\nnext\n  \nend\n```\n\ncode\n```";
+  it.each([0, 1, 2, 3])("adds one separator without taking %i existing blank lines", (count) => {
+    const tail = "\n".repeat(count + 1) + "body";
+    const view = editor("title" + tail, 0);
+    view.dispatch({ changes: { from: 0, insert: "# " }, userEvent: "input.type" });
+    const expected = "# title\n" + tail;
+    expect(view.state.doc.toString()).toBe(expected);
+    expect(view.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(1);
+    expect(view.state.field(structuralProvenance).owned).toHaveLength(1);
+    if (count > 0) {
+      view.dispatch({ selection: { anchor: 9 } });
+      expect(view.state.selection.main.head).toBe(9);
+    }
+    view.dispatch({ changes: { from: 7, insert: "!" }, userEvent: "input.type" });
+    expect(view.state.doc.toString()).toBe("# title!\n" + tail);
+    view.dispatch({ changes: { from: 0, to: 2 }, userEvent: "delete.backward" });
+    expect(view.state.doc.toString()).toBe("title!" + tail);
+  });
+  it("never compacts an existing blank or adds one when editing an existing heading", () => {
+    const doc = "# h\n\nbody\n\n\nnext\n  \nend";
     const view = editor(doc, 0);
-    expect(view.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(1);
     view.dispatch({ selection: { anchor: 4 } });
-    expect(view.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(1);
+    expect(view.state.selection.main.head).toBe(4);
+    expect(view.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(0);
     expect(view.state.field(structuralProvenance).owned).toHaveLength(0);
     expect(view.state.doc.toString()).toBe(doc);
+    view.dispatch({ changes: { from: 0, insert: "#" }, userEvent: "input.type" });
+    expect(view.state.doc.toString()).toBe("#" + doc);
+    expect(view.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(0);
+  });
+  it("keeps a whitespace-only line and a reopened file literal", () => {
+    const view = editor("title\n  \nbody", 0);
+    view.dispatch({ changes: { from: 0, insert: "# " }, userEvent: "input.type" });
+    expect(view.state.doc.toString()).toBe("# title\n\n  \nbody");
+    const reopened = editor(view.state.doc.toString(), 0);
+    expect(reopened.dom.querySelector(".cm-structural-gap")).toBeNull();
+    expect(reopened.state.doc.toString()).toBe(view.state.doc.toString());
+  });
+  it("does not restore a separator removed by an external formatter", () => {
+    const view = editor("title\n\nbody", 0);
+    view.dispatch({ changes: { from: 0, insert: "# " }, userEvent: "input.type" });
+    expect(view.state.doc.toString()).toBe("# title\n\n\nbody");
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: "# title\n\nbody" },
+      effects: restoreStructuralHistory.of(false),
+    });
+    expect(view.state.doc.toString()).toBe("# title\n\nbody");
+    expect(view.dom.querySelector(".cm-structural-gap")).toBeNull();
+  });
+  it("reuses the first existing input line without adding a second separator on Enter", () => {
+    const view = editor("title\n\n\nbody", 0);
+    view.dispatch({ changes: { from: 0, insert: "# " }, userEvent: "input.type" });
+    view.dispatch({ selection: { anchor: 7 } });
+    expect(insertHeadingParagraph(view)).toBe(true);
+    expect(view.state.selection.main.head).toBe(9);
+    expect(view.state.doc.toString()).toBe("# title\n\n\n\nbody");
+    expect(view.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(1);
+  });
+  it("retains an owned gap when a line is inserted above its heading", () => {
+    const view = editor("title\n\nbody", 0);
+    view.dispatch({ changes: { from: 0, insert: "# " }, userEvent: "input.type" });
+    view.dispatch({ changes: { from: 0, insert: "lead\n" }, userEvent: "input.type" });
+    expect(view.state.doc.toString()).toBe("lead\n# title\n\n\nbody");
+    expect(view.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(1);
   });
   it("inserts and removes only the managed heading separator in the same input transaction", () => {
     const view = editor("見出し\n本文", 0);

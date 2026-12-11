@@ -1,7 +1,7 @@
 import { Prec, type Extension } from "@codemirror/state";
 import { type EditorView, keymap } from "@codemirror/view";
 import { sourceNodes } from "../core/markdown/markdownSource.js";
-import { addManagedSeparator } from "./structuralSpacing.js";
+import { addManagedSeparator, structuralProvenance } from "./structuralSpacing.js";
 
 /** An explicit Enter command. No open/save/formatter/update observer edits text. */
 export function insertHeadingParagraph(view: EditorView): boolean {
@@ -27,25 +27,29 @@ export function insertHeadingParagraph(view: EditorView): boolean {
   if (heading === undefined) return false;
   const next =
     line.number < view.state.doc.lines ? view.state.doc.line(line.number + 1) : undefined;
-  if (next?.text === "") {
-    const after =
-      next.number < view.state.doc.lines ? view.state.doc.line(next.number + 1) : undefined;
-    if (after?.text === "") {
+  const separator = view.state
+    .field(structuralProvenance, false)
+    ?.owned.find((item) => item.heading === line.from && item.blank === next?.from);
+  if (separator !== undefined && next?.text === "") {
+    const after = view.state.doc.line(next.number + 1);
+    if (after.text === "") {
       view.dispatch({ selection: { anchor: after.from }, scrollIntoView: true });
     } else {
       view.dispatch({
-        changes: { from: next.to, insert: "\n" },
-        selection: { anchor: next.to + 1 },
-        effects: addManagedSeparator.of({ heading: heading.from, blank: next.to }),
+        changes: { from: after.from, insert: "\n" },
+        selection: { anchor: after.from },
         userEvent: "input.type",
         scrollIntoView: true,
       });
     }
   } else {
+    // Reuse an existing writable empty line, but never take it as our separator.
+    const insert = next?.text === "" ? "\n" : "\n\n";
+    const from = next?.text === "" ? next.from : caret;
     view.dispatch({
-      changes: { from: caret, insert: "\n\n" },
+      changes: { from, insert },
       selection: { anchor: caret + 2 },
-      effects: addManagedSeparator.of({ heading: heading.from, blank: caret + 1 }),
+      effects: addManagedSeparator.of({ heading: line.from, blank: caret + 1 }),
       userEvent: "input.type",
       scrollIntoView: true,
     });
