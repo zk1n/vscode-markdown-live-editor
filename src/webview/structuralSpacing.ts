@@ -31,8 +31,15 @@ interface Provenance extends Record {
   readonly records: readonly Record[];
 }
 
-export function topLevelHeadings(doc: Text): readonly { from: number; to: number }[] {
-  return sourceNodes(doc.toString(), [
+interface SourceRange {
+  readonly from: number;
+  readonly to: number;
+}
+const headingCache = new WeakMap<Text, readonly SourceRange[]>();
+function topLevelHeadings(doc: Text): readonly SourceRange[] {
+  const cached = headingCache.get(doc);
+  if (cached !== undefined) return cached;
+  const headings = sourceNodes(doc.toString(), [
     "ATXHeading1",
     "ATXHeading2",
     "ATXHeading3",
@@ -45,6 +52,8 @@ export function topLevelHeadings(doc: Text): readonly { from: number; to: number
       const line = doc.lineAt(from);
       return { from: line.from, to: line.to };
     });
+  headingCache.set(doc, headings);
+  return headings;
 }
 
 export const structuralProvenance = StateField.define<Provenance>({
@@ -169,13 +178,15 @@ export function structuralInputAssistance(isComposing: () => boolean = () => fal
           ? tr
           : [tr, { effects: rememberSeparators.of(retained), sequential: true }];
       const adjustment = EditorState.create({ doc: tr.newDoc }).changes(changes);
+      // A preceding heading can insert a separator exactly at this heading's start.
+      // Follow the heading text, not the start of that newly inserted separator.
       const finalOwned = [
         ...retained.map((item) => ({
-          heading: adjustment.mapPos(item.heading, -1),
+          heading: adjustment.mapPos(item.heading, 1),
           blank: adjustment.mapPos(item.blank, 1),
         })),
         ...added.map((item) => ({
-          heading: adjustment.mapPos(item.heading, -1),
+          heading: adjustment.mapPos(item.heading, 1),
           blank: adjustment.mapPos(item.blank, -1),
         })),
       ];
@@ -206,17 +217,21 @@ function canRemoveSeparator(doc: Text, item: ManagedSeparator): boolean {
   return isParagraph(source) && isParagraph(candidate);
 }
 
-/** Only a known generated separator may be compacted; unknown blanks stay editable. */
-export function structuralBlanks(state: EditorState): readonly { from: number; to: number }[] {
+/** Compaction is presentational. Only explicitly generated separators are protected. */
+export function structuralBlanks(
+  state: EditorState,
+): readonly (SourceRange & { owned: boolean })[] {
   const owned = state.field(structuralProvenance, false)?.owned ?? [];
-  if (owned.length === 0) return [];
-  const headingStarts = new Set(topLevelHeadings(state.doc).map(({ from }) => from));
-  return owned.flatMap(({ heading, blank }) => {
-    if (!headingStarts.has(heading) || blank >= state.doc.length) return [];
-    const line = state.doc.lineAt(blank);
-    // A terminal input line is never compacted.
-    if (line.from !== blank || line.text !== "" || state.doc.lineAt(heading).to + 1 !== blank)
-      return [];
-    return [{ from: blank - 1, to: blank + 1 }];
+  return topLevelHeadings(state.doc).flatMap(({ from, to }) => {
+    const blank = to + 1;
+    // A terminal input line or a line containing whitespace is not a separator.
+    if (blank >= state.doc.length || state.doc.lineAt(blank).text !== "") return [];
+    return [
+      {
+        from: to,
+        to: blank + 1,
+        owned: owned.some((item) => item.heading === from && item.blank === blank),
+      },
+    ];
   });
 }

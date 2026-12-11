@@ -16,15 +16,21 @@ const compactLines = StateField.define<DecorationSet>({
 });
 function build(state: EditorState): DecorationSet {
   if (!state.facet(compactSpacingEnabled)) return Decoration.none;
-  const match = state.field(searchReveal, false);
   return Decoration.set(
-    structuralBlanks(state)
-      .filter(({ from, to }) => !match || match.to <= from || match.from >= to)
-      .map(({ from }) =>
-        // Preserve real line boundaries in CM's height/coordinate map. Only the blank
-        // line is compressed; the preceding heading's end remains a visible caret.
-        Decoration.line({ class: "cm-structural-gap" }).range(from + 1),
-      ),
+    displayedStructuralBlanks(state).map(({ from }) =>
+      // Preserve real line boundaries in CM's height/coordinate map. Only the blank
+      // line is compressed; the preceding heading's end remains a visible caret.
+      Decoration.line({ class: "cm-structural-gap" }).range(from + 1),
+    ),
+  );
+}
+/** Leave a literal blank fully visible while a text caret is editing it. */
+export function displayedStructuralBlanks(state: EditorState): ReturnType<typeof structuralBlanks> {
+  const match = state.field(searchReveal, false);
+  return structuralBlanks(state).filter(
+    ({ from, to, owned }) =>
+      (!match || match.to <= from || match.from >= to) &&
+      (owned || !state.selection.ranges.some((range) => range.empty && range.head === from + 1)),
   );
 }
 function crossSeparator(view: EditorView, backwards: boolean): boolean {
@@ -40,7 +46,7 @@ function crossSeparator(view: EditorView, backwards: boolean): boolean {
     return false;
   const caret = view.state.selection.main.head;
   const gap = structuralBlanks(view.state).find(
-    (item) => (backwards ? item.to : item.from) === caret,
+    (item) => item.owned && (backwards ? item.to : item.from) === caret,
   );
   if (gap === undefined) return false;
   // A single-caret delete crosses presentation structure without deleting source.
@@ -64,7 +70,7 @@ export function createCompactSpacing(isComposing: () => boolean = () => false): 
         !isComposing() &&
         tr.startState.field(searchReveal, false) === undefined
       ) {
-        const protectedRanges = structuralBlanks(tr.startState);
+        const protectedRanges = structuralBlanks(tr.startState).filter((gap) => gap.owned);
         const touched: boolean[] = [];
         tr.changes.iterChangedRanges((from, to) => {
           touched.push(protectedRanges.some((gap) => from < gap.to && to > gap.from));
@@ -81,7 +87,9 @@ export function createCompactSpacing(isComposing: () => boolean = () => false): 
       )
         return tr;
       const caret = tr.newSelection.main.head;
-      const gap = structuralBlanks(tr.state).find((item) => item.from < caret && caret < item.to);
+      const gap = structuralBlanks(tr.state).find(
+        (item) => item.owned && item.from < caret && caret < item.to,
+      );
       if (gap === undefined) return tr;
       const backwards = tr.startState.selection.main.head > caret;
       return [tr, { selection: { anchor: backwards ? gap.from : gap.to }, sequential: true }];

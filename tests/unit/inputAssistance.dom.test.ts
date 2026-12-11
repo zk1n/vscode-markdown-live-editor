@@ -88,10 +88,14 @@ describe("heading Enter and independent compact presentation", () => {
     view.dispatch({ changes: { from: 0, to: 2 }, userEvent: "delete.backward" });
     expect(view.state.doc.toString()).toBe("title!" + tail);
   });
-  it("never compacts an existing blank or adds one when editing an existing heading", () => {
+  it("compacts a literal blank away from the caret and never adds another when renaming", () => {
     const doc = "# h\n\nbody\n\n\nnext\n  \nend";
     const view = editor(doc, 0);
+    expect(view.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(1);
     view.dispatch({ selection: { anchor: 4 } });
+    view.dispatch({ changes: { from: 4, insert: "typed" }, userEvent: "input.type" });
+    expect(view.state.doc.toString()).toBe(doc.replace("\n\n", "\ntyped\n"));
+    view.dispatch({ changes: { from: 4, to: 9 }, userEvent: "delete.backward" });
     expect(view.state.selection.main.head).toBe(4);
     expect(view.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(0);
     expect(view.state.field(structuralProvenance).owned).toHaveLength(0);
@@ -105,7 +109,8 @@ describe("heading Enter and independent compact presentation", () => {
     view.dispatch({ changes: { from: 0, insert: "# " }, userEvent: "input.type" });
     expect(view.state.doc.toString()).toBe("# title\n\n  \nbody");
     const reopened = editor(view.state.doc.toString(), 0);
-    expect(reopened.dom.querySelector(".cm-structural-gap")).toBeNull();
+    expect(reopened.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(1);
+    expect(reopened.state.field(structuralProvenance).owned).toHaveLength(0);
     expect(reopened.state.doc.toString()).toBe(view.state.doc.toString());
   });
   it("does not restore a separator removed by an external formatter", () => {
@@ -117,7 +122,8 @@ describe("heading Enter and independent compact presentation", () => {
       effects: restoreStructuralHistory.of(false),
     });
     expect(view.state.doc.toString()).toBe("# title\n\nbody");
-    expect(view.dom.querySelector(".cm-structural-gap")).toBeNull();
+    expect(view.state.field(structuralProvenance).owned).toHaveLength(0);
+    expect(view.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(1);
   });
   it("reuses the first existing input line without adding a second separator on Enter", () => {
     const view = editor("title\n\n\nbody", 0);
@@ -126,6 +132,36 @@ describe("heading Enter and independent compact presentation", () => {
     expect(insertHeadingParagraph(view)).toBe(true);
     expect(view.state.selection.main.head).toBe(9);
     expect(view.state.doc.toString()).toBe("# title\n\n\n\nbody");
+    expect(view.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(1);
+  });
+  it("preserves the separator and provenance for every heading entered in one input", () => {
+    const view = editor("title\n\nbody", 0);
+    view.dispatch({ changes: { from: 0, insert: "# First\n## " }, userEvent: "input.type" });
+    expect(view.state.doc.toString()).toBe("# First\n\n## title\n\n\nbody");
+    expect(view.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(2);
+    expect(view.state.field(structuralProvenance).owned).toHaveLength(2);
+    const second = view.state.doc.toString().indexOf("## title");
+    view.dispatch({ changes: { from: second, to: second + 3 }, userEvent: "delete.backward" });
+    expect(view.state.doc.toString()).toBe("# First\n\ntitle\n\nbody");
+    expect(view.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(1);
+  });
+  it("keeps separately typed adjacent headings compact and preserves the trailing manual blank", () => {
+    const view = editor("first\nsecond\n\nbody", 0);
+    view.dispatch({ changes: { from: 0, insert: "# " }, userEvent: "input.type" });
+    const second = view.state.doc.toString().indexOf("second");
+    view.dispatch({ changes: { from: second, insert: "## " }, userEvent: "input.type" });
+    expect(view.state.doc.toString()).toBe("# first\n\n## second\n\n\nbody");
+    expect(view.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(2);
+    expect(view.state.field(structuralProvenance).owned).toHaveLength(2);
+  });
+  it("compacts exactly the first blank below each already-saved heading without editing text", () => {
+    const doc = "# first\n\n## second\n\n\n\nbody\n### compactless\nbody\n# end\n";
+    const view = editor(doc, 0);
+    const gaps = [...view.dom.querySelectorAll<HTMLElement>(".cm-structural-gap")];
+    expect(gaps.map((node) => view.state.doc.lineAt(view.posAtDOM(node)).number)).toEqual([2, 4]);
+    expect(view.state.doc.toString()).toBe(doc);
+    expect(view.state.field(structuralProvenance).owned).toHaveLength(0);
+    view.dispatch({ selection: { anchor: doc.indexOf("\n\n") + 1 } });
     expect(view.dom.querySelectorAll(".cm-structural-gap")).toHaveLength(1);
   });
   it("retains an owned gap when a line is inserted above its heading", () => {
