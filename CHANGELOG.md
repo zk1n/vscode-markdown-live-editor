@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Changed the Marketplace display name to Markdown Live Editor for Visual Studio Code. The extension ID and editor behavior are unchanged.
+
 ## [0.2.0] - 2026-12-11
 
 ### 追加・改善
