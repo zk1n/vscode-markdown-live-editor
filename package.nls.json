@@ -1,5 +1,5 @@
 {
-  "displayName": "Markdown Live Editor",
+  "displayName": "Markdown Live Editor for Visual Studio Code",
   "description": "An Obsidian-like Live Preview Markdown editor for VS Code with ordinary Markdown as the source of truth.",
   "configuration.title": "Markdown Live Editor",
   "configuration.developmentDiagnosticMode.markdownDescription": "Development-only ATOK layer-isolation mode. `raw-cm6` is local CodeMirror only; `markdown` adds the Markdown language; `sync` adds project document sync; `preview` adds live preview and the custom Save/Undo/Redo keymap. Diagnostic modes never constitute a release configuration.",

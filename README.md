@@ -1,4 +1,4 @@
-# Markdown Live Editor
+# Markdown Live Editor for Visual Studio Code
 
 Markdown Live Editor は、通常の Markdown ファイル（`.md`）を編集しながら、見出しや強調などの表示をその場で確認できる VS Code 拡張です。ファイルは Markdown のまま保存され、通常のテキストエディターでも開けます。
 
