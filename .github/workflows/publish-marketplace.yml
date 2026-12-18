@@ -1,0 +1,80 @@
+name: Publish to VS Code Marketplace
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Published GitHub release tag, for example v0.3.0"
+        required: true
+        type: string
+      publish:
+        description: "Publish the eight verified packages (unchecked = verify only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vscode-live-editor-marketplace
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.server_url == 'https://github.com' && github.repository == 'zk1n/vscode-markdown-live-editor' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify the eight published GitHub release packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: python3 scripts/marketplace/verify-release.py
+
+      - name: Preserve verified VSIX files for the publish job
+        if: inputs.publish
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: marketplace-verified-vsix
+          path: marketplace-packages/*.vsix
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: github.server_url == 'https://github.com' && github.repository == 'zk1n/vscode-markdown-live-editor' && github.ref == 'refs/heads/main' && inputs.publish
+    needs: verify
+    environment: marketplace
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install the locked OIDC publishing tool
+        run: npm ci --prefix scripts/marketplace --include=dev --ignore-scripts --no-audit --no-fund
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: marketplace-verified-vsix
+          path: marketplace-packages
+
+      - name: Publish the verified native VSIX files with OIDC
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/marketplace/verify-release.py --publish

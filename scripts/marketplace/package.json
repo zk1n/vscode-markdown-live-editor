@@ -1,0 +1,7 @@
+{
+  "name": "live-editor-marketplace-publishing",
+  "private": true,
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1"
+  }
+}

@@ -68,6 +68,8 @@ const curatedReadme = "docs/public/README.md";
 const packageReadme = existsSync(path.join(repositoryRoot, curatedReadme))
   ? curatedReadme
   : "README.md";
+const developmentSetting = "vscodeMarkdownLiveEditor.developmentDiagnosticMode";
+const developmentSettingDescription = "configuration.developmentDiagnosticMode.markdownDescription";
 const expectedEntries = new Set([
   "[Content_Types].xml",
   "extension.vsixmanifest",
@@ -186,7 +188,11 @@ export function validateArtifact(archivePath, assets) {
         .join(" "),
     );
   }
-  validateManifestNls(JSON.parse(files.get("extension/package.json").toString("utf8")), files);
+  const manifest = JSON.parse(files.get("extension/package.json").toString("utf8"));
+  if (Object.hasOwn(manifest.contributes.configuration.properties, developmentSetting)) {
+    throw new Error("VSIX exposes a development-only setting: " + developmentSetting);
+  }
+  validateManifestNls(manifest, files);
   for (const { data, target: entry } of assets) {
     const hash = (data) => createHash("sha256").update(data).digest("hex");
     if (hash(data) !== hash(files.get("extension/" + entry))) {
@@ -237,11 +243,18 @@ async function packageVsix() {
       mkdirSync(path.dirname(output), { recursive: true });
       writeFileSync(output, entry.data, { mode: entry.mode });
     }
+    const manifestPath = path.join(stagingDirectory, "package.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    delete manifest.contributes.configuration.properties[developmentSetting];
     if (target === undefined) {
-      const manifestPath = path.join(stagingDirectory, "package.json");
-      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
       manifest.files = manifest.files.filter((entry) => entry !== "dist/search-bin/**");
-      writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+    }
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+    for (const file of ["package.nls.json", "package.nls.ja.json"]) {
+      const nlsPath = path.join(stagingDirectory, file);
+      const labels = JSON.parse(readFileSync(nlsPath, "utf8"));
+      delete labels[developmentSettingDescription];
+      writeFileSync(nlsPath, JSON.stringify(labels, null, 2) + "\n");
     }
     if (seventhReview || sixthReview) {
       const suffixes = seventhReview

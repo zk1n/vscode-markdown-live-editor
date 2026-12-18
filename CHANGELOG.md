@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- Hide the development-only diagnostic mode from installed extension settings. Editor behavior is unchanged.
+
 ## 0.2.1
 
 - Changed the Marketplace display name to Markdown Live Editor for Visual Studio Code. The extension ID and editor behavior are unchanged.
